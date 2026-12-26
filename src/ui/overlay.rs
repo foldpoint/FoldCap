@@ -1,0 +1,2257 @@
+use std::collections::HashMap;
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use image::RgbaImage;
+use softbuffer::{Context, Surface};
+use tiny_skia::{Color, FillRule, Paint, Pixmap, Rect as SkRect, Stroke, Transform};
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::event::{ElementState, Ime, MouseButton, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::window::{CursorIcon, Window, WindowAttributes, WindowId, WindowLevel};
+
+use crate::core::annotate::{
+    Annotation, AnnotationStack, RgbaColor, ToolKind, apply_mosaic, draw_multiline_text_annotation,
+    draw_vector_annotations, measure_multiline_text, render_annotations_onto_image,
+};
+use crate::core::beautify::{BeautifyPreset, rounded_rect_path};
+use crate::core::capture::{
+    AppError, CaptureTimings, FrozenMonitor, OutputFormat, TempFileGuard, apply_beautify_and_scale,
+    create_private_temp_file, crop_rgba, encode_image, freeze_all_monitors, write_bytes_to_path,
+};
+use crate::core::clipboard;
+use crate::core::geometry::{
+    Point, Rect, ResizeHandle, SnapWindow, find_snap_window, map_rect_to_image,
+};
+use crate::core::text::{draw_text, measure_text};
+use crate::platform;
+use crate::ui::icons::{IconKind, draw_icon};
+
+#[derive(Debug, Clone)]
+pub struct InteractiveOptions {
+    pub output_path: Option<PathBuf>,
+    pub format: OutputFormat,
+    pub quality: u8,
+    pub copy_to_clipboard: bool,
+    pub beautify: bool,
+    pub beautify_preset: BeautifyPreset,
+    pub pin_on_confirm: bool,
+    pub max_width: Option<u32>,
+    pub hint: Option<String>,
+}
+
+impl Default for InteractiveOptions {
+    fn default() -> Self {
+        Self {
+            output_path: None,
+            format: OutputFormat::Png,
+            quality: 90,
+            copy_to_clipboard: true,
+            beautify: false,
+            beautify_preset: BeautifyPreset::Ocean,
+            pin_on_confirm: false,
+            max_width: None,
+            hint: None,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum InteractiveOutcome {
+    Captured {
+        bytes: Vec<u8>,
+        width: u32,
+        height: u32,
+        region: Rect,
+        monitor_index: usize,
+        copied_to_clipboard: bool,
+        clipboard_error: Option<String>,
+        beautified: bool,
+        pinned: bool,
+        pin_error: Option<String>,
+        output_path: Option<PathBuf>,
+        overlay_ready_ms: u64,
+        timings: CaptureTimings,
+    },
+    ColorCopied {
+        hex: String,
+        copied_to_clipboard: bool,
+    },
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolbarAction {
+    Tool(ToolKind),
+    CycleColor,
+    ToggleBeautify,
+    Pin,
+    Undo,
+    Cancel,
+    Confirm,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ToolbarButton {
+    rect: Rect,
+    icon: IconKind,
+    action: ToolbarAction,
+    tooltip: &'static str,
+}
+
+#[derive(Debug, Clone)]
+struct TextEditState {
+    x: f32,
+    y: f32,
+    text: String,
+    preedit: String,
+    font_size: f32,
+}
+
+#[derive(Debug, Clone)]
+enum DragMode {
+    NewSelection {
+        window_id: WindowId,
+        start: Point,
+        moved: bool,
+        snap_fallback: Option<Rect>,
+    },
+    MoveSelection {
+        window_id: WindowId,
+        start_cursor: Point,
+        start_rect: Rect,
+    },
+    ResizeSelection {
+        window_id: WindowId,
+        handle: ResizeHandle,
+        start_cursor: Point,
+        start_rect: Rect,
+    },
+    DrawShape {
+        window_id: WindowId,
+        tool: ToolKind,
+        start: (f32, f32),
+        current: (f32, f32),
+    },
+    DrawBrush {
+        window_id: WindowId,
+        points: Vec<(f32, f32)>,
+    },
+}
+
+impl DragMode {
+    fn window_id(&self) -> WindowId {
+        match self {
+            Self::NewSelection { window_id, .. }
+            | Self::MoveSelection { window_id, .. }
+            | Self::ResizeSelection { window_id, .. }
+            | Self::DrawShape { window_id, .. }
+            | Self::DrawBrush { window_id, .. } => *window_id,
+        }
+    }
+}
+
+struct MonitorPane {
+    monitor_index: usize,
+    frozen: FrozenMonitor,
+    window: Arc<Window>,
+    _context: Context<Arc<Window>>,
+    surface: Surface<Arc<Window>, Arc<Window>>,
+    surf_w: u32,
+    surf_h: u32,
+    scale: f32,
+    bright_xrgb: Vec<u32>,
+    dim_xrgb: Vec<u32>,
+    snap_windows_surf: Vec<SnapWindow>,
+}
+
+impl MonitorPane {
+    fn sync_buffers(&mut self, w: u32, h: u32) {
+        if w == 0
+            || h == 0
+            || (self.surf_w == w && self.surf_h == h && !self.bright_xrgb.is_empty())
+        {
+            return;
+        }
+        self.surf_w = w;
+        self.surf_h = h;
+        let img = &self.frozen.image;
+        let iw = img.width();
+        let ih = img.height();
+
+        let resized: std::borrow::Cow<'_, RgbaImage> = if iw == w && ih == h {
+            std::borrow::Cow::Borrowed(img)
+        } else {
+            std::borrow::Cow::Owned(image::imageops::resize(
+                img,
+                w,
+                h,
+                image::imageops::FilterType::Triangle,
+            ))
+        };
+
+        let count = (w as usize) * (h as usize);
+        self.bright_xrgb.resize(count, 0);
+        self.dim_xrgb.resize(count, 0);
+        let raw = resized.as_raw();
+        for i in 0..count {
+            let r = raw[i * 4] as u32;
+            let g = raw[i * 4 + 1] as u32;
+            let b = raw[i * 4 + 2] as u32;
+            self.bright_xrgb[i] = (r << 16) | (g << 8) | b;
+            let dr = (r * 118) >> 8;
+            let dg = (g * 118) >> 8;
+            let db = (b * 118) >> 8;
+            self.dim_xrgb[i] = (dr << 16) | (dg << 8) | db;
+        }
+
+        self.snap_windows_surf = self
+            .frozen
+            .snap_windows
+            .iter()
+            .map(|sw| {
+                let mut cloned = sw.clone();
+                cloned.rect = map_rect_to_image(sw.rect, iw, ih, w, h);
+                cloned
+            })
+            .collect();
+    }
+
+    fn pixel_rgb(&self, x: i32, y: i32) -> (u8, u8, u8) {
+        sample_xrgb(&self.bright_xrgb, self.surf_w, self.surf_h, x, y)
+    }
+
+    fn surface_to_global(&self, pt: Point) -> (f32, f32) {
+        let sx = self.frozen.info.width as f32 / self.surf_w.max(1) as f32;
+        let sy = self.frozen.info.height as f32 / self.surf_h.max(1) as f32;
+        (
+            self.frozen.info.x as f32 + pt.x as f32 * sx,
+            self.frozen.info.y as f32 + pt.y as f32 * sy,
+        )
+    }
+
+    fn global_rect_to_surface(&self, r: Rect) -> Option<Rect> {
+        let mon = Rect::new(
+            self.frozen.info.x,
+            self.frozen.info.y,
+            self.frozen.info.width,
+            self.frozen.info.height,
+        );
+        let inter = mon.intersect(&r)?;
+        let sx = self.surf_w as f64 / self.frozen.info.width.max(1) as f64;
+        let sy = self.surf_h as f64 / self.frozen.info.height.max(1) as f64;
+        let rx = ((inter.x - mon.x) as f64 * sx).round() as i32;
+        let ry = ((inter.y - mon.y) as f64 * sy).round() as i32;
+        let rw = (inter.width as f64 * sx).round().max(1.0) as u32;
+        let rh = (inter.height as f64 * sy).round().max(1.0) as u32;
+        Some(Rect::new(rx, ry, rw, rh).clamp_to(self.surf_w, self.surf_h))
+    }
+}
+
+struct OverlayApp {
+    options: InteractiveOptions,
+    frozen_monitors: Vec<FrozenMonitor>,
+    grab_ms: u64,
+    windows_ms: u64,
+    started_at: Instant,
+    overlay_ready_ms: u64,
+
+    panes: HashMap<WindowId, MonitorPane>,
+    owner: Option<WindowId>,
+    selection: Option<Rect>,
+    hovered_window: Option<(WindowId, SnapWindow)>,
+    hovered_control: Option<(WindowId, Rect, String)>,
+    control_snap_enabled: bool,
+    last_ax_probe: (Instant, Point),
+    cursor_window: Option<WindowId>,
+    cursor_pos: Point,
+
+    tool: ToolKind,
+    color_idx: usize,
+    stroke_width: f32,
+    beautify_enabled: bool,
+    beautify_preset: BeautifyPreset,
+    annotations: AnnotationStack,
+    text_edit: Option<TextEditState>,
+    drag: Option<DragMode>,
+    modifiers: ModifiersState,
+    last_click: Option<(Instant, Point, WindowId)>,
+    hovered_toolbar_btn: Option<usize>,
+
+    outcome: Option<InteractiveOutcome>,
+    error: Option<AppError>,
+}
+
+const PALETTE: [RgbaColor; 5] = [
+    RgbaColor::RED,
+    RgbaColor::ORANGE,
+    RgbaColor::GREEN,
+    RgbaColor::BLUE,
+    RgbaColor::WHITE,
+];
+
+impl OverlayApp {
+    fn active_color(&self) -> RgbaColor {
+        PALETTE[self.color_idx % PALETTE.len()]
+    }
+
+    fn owner_scale(&self) -> f32 {
+        self.owner
+            .and_then(|wid| self.panes.get(&wid))
+            .map(|p| p.scale)
+            .unwrap_or(1.0)
+    }
+
+    fn set_owner_ime_allowed(&self, allowed: bool) {
+        if let Some(wid) = self.owner
+            && let Some(pane) = self.panes.get(&wid)
+        {
+            pane.window.set_ime_allowed(allowed);
+        }
+    }
+
+    fn commit_text_edit(&mut self) {
+        if let Some(mut edit) = self.text_edit.take() {
+            if !edit.preedit.is_empty() {
+                edit.text.push_str(&edit.preedit);
+            }
+            if !edit.text.trim().is_empty() {
+                self.annotations.push(Annotation::Text {
+                    x: edit.x,
+                    y: edit.y,
+                    text: edit.text,
+                    color: self.active_color(),
+                    font_size: edit.font_size,
+                });
+            }
+            // 退出文字输入态后立即关闭 IME，避免中文输入法吃掉后续单键快捷键。
+            self.set_owner_ime_allowed(false);
+        }
+    }
+
+    fn sync_ime_cursor(&self, window_id: WindowId) {
+        let (Some(pane), Some(sel), Some(edit)) = (
+            self.panes.get(&window_id),
+            self.selection,
+            self.text_edit.as_ref(),
+        ) else {
+            return;
+        };
+        let combined = format!("{}{}", edit.text, edit.preedit);
+        let lines: Vec<&str> = combined.split('\n').collect();
+        let last_line = lines.last().copied().unwrap_or("");
+        let line_h = (edit.font_size * 1.32).ceil();
+        let (lw, _) = measure_text(last_line, edit.font_size);
+        let px = (sel.x as f32 + edit.x + lw).round() as i32;
+        let py = (sel.y as f32 + edit.y + lines.len() as f32 * line_h).round() as i32;
+        pane.window.set_ime_cursor_area(
+            PhysicalPosition::new(px, py),
+            PhysicalSize::new((160.0 * pane.scale) as u32, (28.0 * pane.scale) as u32),
+        );
+    }
+
+    fn build_toolbar(&self, pane: &MonitorPane, sel: Rect) -> (Rect, Vec<ToolbarButton>) {
+        let s = pane.scale.max(1.0);
+        let btn_size = (32.0 * s).round() as i32;
+        let gap = (4.0 * s).round() as i32;
+        let pad_x = (10.0 * s).round() as i32;
+        let bar_h = (44.0 * s).round() as i32;
+        let sep_w = (9.0 * s).round() as i32;
+
+        let specs: &[(Option<ToolbarAction>, Option<IconKind>, &'static str)] = &[
+            (
+                Some(ToolbarAction::Tool(ToolKind::Rect)),
+                Some(IconKind::Rect),
+                "矩形 [1]",
+            ),
+            (
+                Some(ToolbarAction::Tool(ToolKind::Ellipse)),
+                Some(IconKind::Ellipse),
+                "椭圆 [2]",
+            ),
+            (
+                Some(ToolbarAction::Tool(ToolKind::Arrow)),
+                Some(IconKind::Arrow),
+                "箭头 [3]",
+            ),
+            (
+                Some(ToolbarAction::Tool(ToolKind::Brush)),
+                Some(IconKind::Brush),
+                "画笔 [4]",
+            ),
+            (
+                Some(ToolbarAction::Tool(ToolKind::Mosaic)),
+                Some(IconKind::Mosaic),
+                "马赛克 [5]",
+            ),
+            (
+                Some(ToolbarAction::Tool(ToolKind::StepBadge)),
+                Some(IconKind::StepBadge),
+                "步骤序号 [6]",
+            ),
+            (
+                Some(ToolbarAction::Tool(ToolKind::Text)),
+                Some(IconKind::Text),
+                "文字 [T/7]",
+            ),
+            (None, None, ""),
+            (
+                Some(ToolbarAction::CycleColor),
+                Some(IconKind::ColorDot),
+                "颜色 [R]",
+            ),
+            (
+                Some(ToolbarAction::ToggleBeautify),
+                Some(IconKind::Beautify),
+                "圆角阴影美化 [P]",
+            ),
+            (
+                Some(ToolbarAction::Pin),
+                Some(IconKind::Pin),
+                "悬浮钉图 [F]",
+            ),
+            (Some(ToolbarAction::Undo), Some(IconKind::Undo), "撤销 [Z]"),
+            (None, None, ""),
+            (
+                Some(ToolbarAction::Cancel),
+                Some(IconKind::Cancel),
+                "取消 [Esc]",
+            ),
+            (
+                Some(ToolbarAction::Confirm),
+                Some(IconKind::Confirm),
+                "确认并复制 [Enter]",
+            ),
+        ];
+
+        let mut total_w = pad_x * 2;
+        for (idx, (act, _, _)) in specs.iter().enumerate() {
+            if idx > 0 {
+                total_w += gap;
+            }
+            total_w += if act.is_some() { btn_size } else { sep_w };
+        }
+
+        let margin = (10.0 * s).round() as i32;
+        let sw = pane.surf_w as i32;
+        let sh = pane.surf_h as i32;
+        let bar_x = (sel.right() - total_w).clamp(margin, (sw - total_w - margin).max(margin));
+        let bar_y = if sel.bottom() + margin + bar_h <= sh {
+            sel.bottom() + margin
+        } else if sel.y - margin - bar_h >= 0 {
+            sel.y - margin - bar_h
+        } else {
+            (sel.bottom() - bar_h - margin).clamp(margin, (sh - bar_h - margin).max(margin))
+        };
+
+        let bar_rect = Rect::new(bar_x, bar_y, total_w as u32, bar_h as u32);
+        let btn_y = bar_y + (bar_h - btn_size) / 2;
+        let mut cursor_x = bar_x + pad_x;
+        let mut buttons = Vec::new();
+        for (idx, &(act, icon, tooltip)) in specs.iter().enumerate() {
+            if idx > 0 {
+                cursor_x += gap;
+            }
+            if let (Some(action), Some(icon_kind)) = (act, icon) {
+                buttons.push(ToolbarButton {
+                    rect: Rect::new(cursor_x, btn_y, btn_size as u32, btn_size as u32),
+                    icon: icon_kind,
+                    action,
+                    tooltip,
+                });
+                cursor_x += btn_size;
+            } else {
+                cursor_x += sep_w;
+            }
+        }
+        (bar_rect, buttons)
+    }
+
+    fn draft_annotation(&self, scale: f32) -> Option<Annotation> {
+        match &self.drag {
+            Some(DragMode::DrawShape {
+                tool,
+                start: (x0, y0),
+                current: (x1, y1),
+                ..
+            }) => {
+                if (x1 - x0).hypot(y1 - y0) < 2.0 {
+                    return None;
+                }
+                match tool {
+                    ToolKind::Rect => Some(Annotation::Rect {
+                        x0: *x0,
+                        y0: *y0,
+                        x1: *x1,
+                        y1: *y1,
+                        color: self.active_color(),
+                        stroke_width: self.stroke_width,
+                    }),
+                    ToolKind::Ellipse => Some(Annotation::Ellipse {
+                        x0: *x0,
+                        y0: *y0,
+                        x1: *x1,
+                        y1: *y1,
+                        color: self.active_color(),
+                        stroke_width: self.stroke_width,
+                    }),
+                    ToolKind::Arrow => Some(Annotation::Arrow {
+                        x0: *x0,
+                        y0: *y0,
+                        x1: *x1,
+                        y1: *y1,
+                        color: self.active_color(),
+                        stroke_width: self.stroke_width,
+                    }),
+                    ToolKind::Mosaic => Some(Annotation::Mosaic {
+                        x0: *x0,
+                        y0: *y0,
+                        x1: *x1,
+                        y1: *y1,
+                        block_size: AnnotationStack::mosaic_block_size_for_scale(scale),
+                    }),
+                    _ => None,
+                }
+            }
+            Some(DragMode::DrawBrush { points, .. }) if points.len() >= 2 => {
+                Some(Annotation::Brush {
+                    points: points.clone(),
+                    color: self.active_color(),
+                    stroke_width: self.stroke_width,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// 预览与导出共用同一份有效标注快照，确保按住拖拽马赛克/图形时按 Enter/F 不会漏掉正在预览的内容。
+    fn effective_annotations(&self, scale: f32) -> Vec<Annotation> {
+        let mut list = self.annotations.items.clone();
+        if let Some(draft) = self.draft_annotation(scale) {
+            list.push(draft);
+        }
+        list
+    }
+
+    fn finish_capture(&mut self, event_loop: &ActiveEventLoop, pin: bool) {
+        self.commit_text_edit();
+        let scale = self.owner_scale();
+        // 若用户按住鼠标拖动马赛克/图形期间直接按 Enter/F，先提交当前草稿确保所见即所得。
+        if let Some(draft) = self.draft_annotation(scale) {
+            self.annotations.push(draft);
+            self.drag = None;
+        }
+
+        let (Some(owner_id), Some(sel)) = (self.owner, self.selection) else {
+            self.outcome = Some(InteractiveOutcome::Cancelled);
+            event_loop.exit();
+            return;
+        };
+        let Some(pane) = self.panes.get(&owner_id) else {
+            self.outcome = Some(InteractiveOutcome::Cancelled);
+            event_loop.exit();
+            return;
+        };
+        if sel.width < 2 || sel.height < 2 {
+            self.outcome = Some(InteractiveOutcome::Cancelled);
+            event_loop.exit();
+            return;
+        }
+
+        let pin_pos = {
+            let (gx, gy) = pane.surface_to_global(Point { x: sel.x, y: sel.y });
+            (gx.round() as i32, gy.round() as i32)
+        };
+
+        let img_rect = map_rect_to_image(
+            sel,
+            pane.surf_w,
+            pane.surf_h,
+            pane.frozen.image.width(),
+            pane.frozen.image.height(),
+        );
+        let (cropped, actual_rect) = match crop_rgba(&pane.frozen.image, img_rect) {
+            Ok(v) => v,
+            Err(err) => {
+                self.error = Some(err);
+                event_loop.exit();
+                return;
+            }
+        };
+        let scale_x = actual_rect.width as f32 / sel.width.max(1) as f32;
+        let scale_y = actual_rect.height as f32 / sel.height.max(1) as f32;
+        let annotated =
+            render_annotations_onto_image(&cropped, &self.annotations.items, scale_x, scale_y);
+
+        // 美化仅计算一次，结果同时复用于剪贴板、Pin 和编码输出，避免双倍耗时与峰值内存。
+        let beautify_preset = self.beautify_enabled.then_some(self.beautify_preset);
+        let (full_styled, export_img, process_ms) =
+            apply_beautify_and_scale(annotated, beautify_preset, self.options.max_width);
+
+        let t_enc = Instant::now();
+        let bytes = match encode_image(&export_img, self.options.format, self.options.quality) {
+            Ok(b) => b,
+            Err(err) => {
+                self.error = Some(err);
+                event_loop.exit();
+                return;
+            }
+        };
+        let encode_ms = t_enc.elapsed().as_millis() as u64;
+        let width = export_img.width();
+        let height = export_img.height();
+
+        let (copied_to_clipboard, clipboard_error) = if self.options.copy_to_clipboard {
+            match clipboard::copy_image(&full_styled) {
+                Ok(()) => (true, None),
+                Err(e) => (false, Some(e)),
+            }
+        } else {
+            (false, None)
+        };
+
+        if let Some(path) = &self.options.output_path
+            && let Err(err) = write_bytes_to_path(path, &bytes)
+        {
+            self.error = Some(err);
+            event_loop.exit();
+            return;
+        }
+
+        let do_pin = pin || self.options.pin_on_confirm;
+        let (pinned, pin_error) = if do_pin {
+            match encode_image(&full_styled, OutputFormat::Png, 90)
+                .and_then(|png| spawn_detached_pin(&png, pin_pos.0, pin_pos.1))
+            {
+                Ok(()) => (true, None),
+                Err(e) => (false, Some(e.message)),
+            }
+        } else {
+            (false, None)
+        };
+
+        self.outcome = Some(InteractiveOutcome::Captured {
+            bytes,
+            width,
+            height,
+            region: actual_rect,
+            monitor_index: pane.monitor_index,
+            copied_to_clipboard,
+            clipboard_error,
+            beautified: self.beautify_enabled,
+            pinned,
+            pin_error,
+            output_path: self.options.output_path.clone(),
+            overlay_ready_ms: self.overlay_ready_ms,
+            timings: CaptureTimings {
+                grab_ms: self.grab_ms,
+                windows_ms: self.windows_ms,
+                process_ms,
+                encode_ms,
+                total_ms: self.started_at.elapsed().as_millis() as u64,
+            },
+        });
+        event_loop.exit();
+    }
+
+    fn request_redraw_all(&self) {
+        for pane in self.panes.values() {
+            pane.window.request_redraw();
+        }
+    }
+
+    fn refresh_hover_snap(&mut self, window_id: WindowId, pt: Point, force_ax: bool) {
+        let hit_win = self
+            .panes
+            .get(&window_id)
+            .and_then(|p| find_snap_window(&p.snap_windows_surf, pt.x, pt.y).cloned());
+        self.hovered_window = hit_win.clone().map(|sw| (window_id, sw));
+
+        if !self.control_snap_enabled {
+            self.hovered_control = None;
+            return;
+        }
+        let Some(sw) = hit_win else {
+            self.hovered_control = None;
+            return;
+        };
+
+        // 如果节流尚未到期，且旧的控件矩形已不包含当前光标，先清掉陈旧控件避免错点。
+        if let Some((wid, rect, _)) = &self.hovered_control
+            && (*wid != window_id || !rect.contains(pt.x, pt.y))
+        {
+            self.hovered_control = None;
+        }
+
+        let now = Instant::now();
+        let moved_enough = (pt.x - self.last_ax_probe.1.x).abs() >= 4
+            || (pt.y - self.last_ax_probe.1.y).abs() >= 4;
+        if !force_ax
+            && !moved_enough
+            && now.duration_since(self.last_ax_probe.0) < Duration::from_millis(35)
+        {
+            return;
+        }
+        if !force_ax && now.duration_since(self.last_ax_probe.0) < Duration::from_millis(28) {
+            return;
+        }
+        self.last_ax_probe = (now, pt);
+
+        let control = self.panes.get(&window_id).and_then(|p| {
+            let (gx, gy) = p.surface_to_global(pt);
+            let hit = platform::hit_test_control(sw.pid, gx, gy)?;
+            let mapped = p.global_rect_to_surface(hit.rect)?;
+            let clipped = mapped.intersect(&sw.rect)?;
+            if clipped.width >= 16
+                && clipped.height >= 16
+                && clipped.contains(pt.x, pt.y)
+                && clipped.area() * 100 < sw.rect.area() * 95
+            {
+                let label = if hit.title.is_empty() {
+                    format!("{} · {}", sw.app_name, hit.role)
+                } else {
+                    let short: String = hit.title.chars().take(18).collect();
+                    format!("{} · {} ({short})", sw.app_name, hit.role)
+                };
+                Some((window_id, clipped, label))
+            } else {
+                None
+            }
+        });
+        self.hovered_control = control;
+    }
+
+    fn render_pane(&mut self, window_id: WindowId) {
+        let active_owner = self.owner;
+        let sel = self.selection;
+        let hovered_win = self.hovered_window.clone();
+        let hovered_ctrl = self.hovered_control.clone();
+        let cursor_win = self.cursor_window;
+        let cursor_pos = self.cursor_pos;
+        let tool = self.tool;
+        let active_color = self.active_color();
+        let beautify_enabled = self.beautify_enabled;
+        let beautify_preset = self.beautify_preset;
+        let can_undo = !self.annotations.is_empty();
+        let hovered_btn = self.hovered_toolbar_btn;
+        let hint_text = self.options.hint.clone();
+        let text_edit_snapshot = self.text_edit.clone();
+        let owner_scale = self.owner_scale();
+        let all_annotations = self.effective_annotations(owner_scale);
+        let is_dragging_selection = matches!(
+            self.drag,
+            Some(DragMode::NewSelection { .. } | DragMode::ResizeSelection { .. })
+        );
+
+        let toolbar_info = if active_owner == Some(window_id) {
+            sel.and_then(|r| self.panes.get(&window_id).map(|p| self.build_toolbar(p, r)))
+        } else {
+            None
+        };
+
+        let Some(pane) = self.panes.get_mut(&window_id) else {
+            return;
+        };
+
+        let size = pane.window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+        pane.sync_buffers(size.width, size.height);
+        let (Some(nw), Some(nh)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
+        else {
+            return;
+        };
+        if pane.surface.resize(nw, nh).is_err() {
+            return;
+        }
+        let Ok(mut buffer) = pane.surface.buffer_mut() else {
+            return;
+        };
+
+        let w = size.width as usize;
+        let h = size.height as usize;
+        let expected = w.saturating_mul(h);
+        if buffer.len() != expected
+            || pane.dim_xrgb.len() != expected
+            || pane.bright_xrgb.len() != expected
+        {
+            return;
+        }
+
+        // 1. 极速 memcpy 暗化背景
+        buffer.copy_from_slice(&pane.dim_xrgb);
+
+        // 2. 亮区（已有选区 > 控件级吸边 > 整窗吸边）
+        let is_control_hover = active_owner.is_none()
+            && hovered_ctrl
+                .as_ref()
+                .map(|(wid, _, _)| *wid == window_id)
+                .unwrap_or(false);
+        let active_rect = if active_owner == Some(window_id) {
+            sel
+        } else if is_control_hover {
+            hovered_ctrl.as_ref().map(|(_, r, _)| *r)
+        } else if active_owner.is_none() {
+            hovered_win
+                .as_ref()
+                .filter(|(wid, _)| *wid == window_id)
+                .map(|(_, sw)| sw.rect)
+        } else {
+            None
+        };
+
+        if let Some(r) = active_rect {
+            let clamped = r.clamp_to(size.width, size.height);
+            let x0 = clamped.x as usize;
+            let y0 = clamped.y as usize;
+            let rw = clamped.width as usize;
+            let rh = clamped.height as usize;
+            for row in y0..(y0 + rh) {
+                let start = row * w + x0;
+                buffer[start..start + rw].copy_from_slice(&pane.bright_xrgb[start..start + rw]);
+            }
+
+            // 3. 选区内马赛克（与导出使用完全相同的 block_size）、矢量标注与文字编辑框
+            if active_owner == Some(window_id) && rw > 0 && rh > 0 {
+                let has_mosaic = all_annotations
+                    .iter()
+                    .any(|a| matches!(a, Annotation::Mosaic { .. }));
+                if has_mosaic {
+                    let mut sub = RgbaImage::new(clamped.width, clamped.height);
+                    for py in 0..rh {
+                        for px in 0..rw {
+                            let c = buffer[(y0 + py) * w + (x0 + px)];
+                            sub.put_pixel(
+                                px as u32,
+                                py as u32,
+                                image::Rgba([
+                                    ((c >> 16) & 0xff) as u8,
+                                    ((c >> 8) & 0xff) as u8,
+                                    (c & 0xff) as u8,
+                                    255,
+                                ]),
+                            );
+                        }
+                    }
+                    for a in &all_annotations {
+                        if let Annotation::Mosaic {
+                            x0: mx0,
+                            y0: my0,
+                            x1: mx1,
+                            y1: my1,
+                            block_size,
+                        } = a
+                        {
+                            apply_mosaic(
+                                &mut sub,
+                                mx0.round() as i32,
+                                my0.round() as i32,
+                                mx1.round() as i32,
+                                my1.round() as i32,
+                                *block_size,
+                            );
+                        }
+                    }
+                    for py in 0..rh {
+                        for px in 0..rw {
+                            let p = sub.get_pixel(px as u32, py as u32).0;
+                            buffer[(y0 + py) * w + (x0 + px)] =
+                                ((p[0] as u32) << 16) | ((p[1] as u32) << 8) | p[2] as u32;
+                        }
+                    }
+                }
+
+                if (!all_annotations.is_empty() || text_edit_snapshot.is_some())
+                    && let Some(mut ann_pm) = Pixmap::new(clamped.width, clamped.height)
+                {
+                    draw_vector_annotations(&mut ann_pm, &all_annotations, 1.0, 1.0);
+                    if let Some(edit) = &text_edit_snapshot {
+                        draw_active_text_editor(
+                            &mut ann_pm,
+                            edit,
+                            active_color.to_skia(),
+                            pane.scale,
+                        );
+                    }
+                    blit_pixmap(&mut buffer, w, h, &ann_pm, clamped.x, clamped.y);
+                }
+            }
+
+            // 4. 选区高亮边框与 8 控制点
+            let border_color = if active_owner == Some(window_id) {
+                if beautify_enabled {
+                    0x00A855F7
+                } else {
+                    0x0038BDF8
+                }
+            } else if is_control_hover {
+                0x0010B981
+            } else {
+                0x003B82F6
+            };
+            let thickness = (2.0 * pane.scale).round().max(2.0) as i32;
+            draw_rect_outline_xrgb(&mut buffer, w, h, clamped, thickness, border_color);
+
+            if active_owner == Some(window_id) {
+                let hr = (4.0 * pane.scale).round().max(4.0) as i32;
+                for handle in ResizeHandle::ALL {
+                    let pt = handle.anchor_point(clamped);
+                    fill_rect_xrgb(
+                        &mut buffer,
+                        w,
+                        h,
+                        Rect::new(
+                            pt.x - hr - 1,
+                            pt.y - hr - 1,
+                            (hr * 2 + 2) as u32,
+                            (hr * 2 + 2) as u32,
+                        ),
+                        border_color,
+                    );
+                    fill_rect_xrgb(
+                        &mut buffer,
+                        w,
+                        h,
+                        Rect::new(
+                            pt.x - hr + 1,
+                            pt.y - hr + 1,
+                            (hr * 2 - 2).max(2) as u32,
+                            (hr * 2 - 2).max(2) as u32,
+                        ),
+                        0x00FFFFFF,
+                    );
+                }
+            }
+
+            // 5. 选区顶部尺寸/应用/控件胶囊标签
+            let label = if active_owner == Some(window_id) {
+                let img_r = map_rect_to_image(
+                    clamped,
+                    pane.surf_w,
+                    pane.surf_h,
+                    pane.frozen.image.width(),
+                    pane.frozen.image.height(),
+                );
+                if beautify_enabled {
+                    format!(
+                        "{} × {} · 美化({:?})",
+                        img_r.width, img_r.height, beautify_preset
+                    )
+                } else {
+                    format!("{} × {}", img_r.width, img_r.height)
+                }
+            } else if is_control_hover {
+                let tag = hovered_ctrl
+                    .as_ref()
+                    .map(|(_, _, s)| s.as_str())
+                    .unwrap_or("控件");
+                format!(
+                    "{tag} · {} × {} · [Tab 切整窗]",
+                    clamped.width, clamped.height
+                )
+            } else if let Some((_, sw)) = hovered_win.as_ref().filter(|(wid, _)| *wid == window_id)
+            {
+                let title = if sw.app_name.is_empty() {
+                    "窗口".to_string()
+                } else {
+                    sw.app_name.clone()
+                };
+                format!("{title} · {} × {}", clamped.width, clamped.height)
+            } else {
+                format!("{} × {}", clamped.width, clamped.height)
+            };
+            draw_pill_badge(
+                &mut buffer,
+                w,
+                h,
+                &label,
+                clamped.x,
+                clamped.y - (32.0 * pane.scale).round() as i32,
+                pane.scale,
+            );
+        }
+
+        // 6. 顶部提示条
+        if cursor_win == Some(window_id) || (cursor_win.is_none() && pane.frozen.info.is_primary) {
+            let banner = if text_edit_snapshot.is_some() {
+                "文字标注中（支持中文输入法 / Cmd+V 粘贴）· Enter 完成 · Shift+Enter 换行 · Esc 结束"
+            } else {
+                hint_text.as_deref().unwrap_or(
+                    "单击吸边 · Tab 切控件/窗口 · C 取色 · 1-6/T 标注 · P 美化 · F 钉图 · Enter 确认",
+                )
+            };
+            let font_px = 13.0 * pane.scale;
+            let (tw, _) = measure_text(banner, font_px);
+            let bx = ((w as f32 - tw - 28.0 * pane.scale) * 0.5).round() as i32;
+            draw_pill_badge(
+                &mut buffer,
+                w,
+                h,
+                banner,
+                bx,
+                (18.0 * pane.scale).round() as i32,
+                pane.scale,
+            );
+        }
+
+        // 7. 放大镜 + 实时拾色器
+        if cursor_win == Some(window_id) && (active_owner.is_none() || is_dragging_selection) {
+            draw_magnifier(
+                &mut buffer,
+                w,
+                h,
+                &pane.bright_xrgb,
+                pane.surf_w,
+                pane.surf_h,
+                pane.scale,
+                cursor_pos,
+            );
+        }
+
+        // 8. 悬浮矢量工具条
+        if let Some((bar_rect, buttons)) = toolbar_info {
+            draw_toolbar(
+                &mut buffer,
+                w,
+                h,
+                bar_rect,
+                &buttons,
+                tool,
+                active_color,
+                beautify_enabled,
+                can_undo,
+                hovered_btn,
+                pane.scale,
+            );
+        }
+
+        if buffer.present().is_ok() && self.overlay_ready_ms == 0 {
+            self.overlay_ready_ms = self.started_at.elapsed().as_millis() as u64;
+        }
+    }
+}
+
+impl ApplicationHandler for OverlayApp {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.panes.is_empty() {
+            return;
+        }
+        let logical_coords = platform::monitor_coords_are_logical();
+        let monitors = std::mem::take(&mut self.frozen_monitors);
+
+        for (idx, frozen) in monitors.into_iter().enumerate() {
+            let mut attrs = WindowAttributes::default()
+                .with_title(format!("FoldCap Overlay #{idx}"))
+                .with_decorations(false)
+                .with_resizable(false)
+                .with_window_level(WindowLevel::AlwaysOnTop)
+                .with_visible(false);
+
+            if logical_coords {
+                attrs = attrs
+                    .with_position(LogicalPosition::new(
+                        frozen.info.x as f64,
+                        frozen.info.y as f64,
+                    ))
+                    .with_inner_size(LogicalSize::new(
+                        frozen.info.width as f64,
+                        frozen.info.height as f64,
+                    ));
+            } else {
+                attrs = attrs
+                    .with_position(PhysicalPosition::new(frozen.info.x, frozen.info.y))
+                    .with_inner_size(PhysicalSize::new(frozen.info.width, frozen.info.height));
+            }
+
+            let window = match event_loop.create_window(attrs) {
+                Ok(w) => Arc::new(w),
+                Err(err) => {
+                    self.error = Some(AppError::capture(format!("创建原生覆盖窗失败: {err}")));
+                    event_loop.exit();
+                    return;
+                }
+            };
+
+            platform::elevate_overlay_window(
+                &window,
+                frozen.info.x,
+                frozen.info.y,
+                frozen.info.width,
+                frozen.info.height,
+            );
+            // 默认关闭 IME，仅在进入文字标注编辑框时按需开启，避免拼音输入法吃掉快捷键。
+            window.set_ime_allowed(false);
+            window.set_cursor(CursorIcon::Crosshair);
+
+            let context = match Context::new(window.clone()) {
+                Ok(c) => c,
+                Err(err) => {
+                    self.error = Some(AppError::capture(format!("初始化绘图上下文失败: {err}")));
+                    event_loop.exit();
+                    return;
+                }
+            };
+            let surface = match Surface::new(&context, window.clone()) {
+                Ok(s) => s,
+                Err(err) => {
+                    self.error = Some(AppError::capture(format!("创建帧缓冲失败: {err}")));
+                    event_loop.exit();
+                    return;
+                }
+            };
+
+            let scale = window.scale_factor() as f32;
+            let win_id = window.id();
+            window.set_visible(true);
+            if frozen.info.is_primary {
+                window.focus_window();
+            }
+
+            let mut pane = MonitorPane {
+                monitor_index: frozen.info.index,
+                frozen,
+                window,
+                _context: context,
+                surface,
+                surf_w: 0,
+                surf_h: 0,
+                scale: scale.max(1.0),
+                bright_xrgb: Vec::new(),
+                dim_xrgb: Vec::new(),
+                snap_windows_surf: Vec::new(),
+            };
+            let inner = pane.window.inner_size();
+            pane.sync_buffers(inner.width, inner.height);
+            pane.window.request_redraw();
+            self.panes.insert(win_id, pane);
+        }
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        match event {
+            WindowEvent::CloseRequested => {
+                self.outcome = Some(InteractiveOutcome::Cancelled);
+                event_loop.exit();
+            }
+            WindowEvent::ModifiersChanged(mods) => {
+                self.modifiers = mods.state();
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if let Some(pane) = self.panes.get_mut(&window_id) {
+                    pane.scale = (scale_factor as f32).max(1.0);
+                    pane.surf_w = 0;
+                    pane.surf_h = 0;
+                    pane.window.request_redraw();
+                }
+            }
+            WindowEvent::Resized(_) => {
+                if let Some(pane) = self.panes.get(&window_id) {
+                    pane.window.request_redraw();
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                self.render_pane(window_id);
+            }
+            WindowEvent::Ime(ime_ev) => {
+                if let Some(edit) = self.text_edit.as_mut() {
+                    match ime_ev {
+                        Ime::Preedit(text, _) => {
+                            edit.preedit = text;
+                            self.sync_ime_cursor(window_id);
+                            self.request_redraw_all();
+                        }
+                        Ime::Commit(text) => {
+                            edit.preedit.clear();
+                            edit.text.push_str(&text);
+                            self.sync_ime_cursor(window_id);
+                            self.request_redraw_all();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                // 拖拽期间忽略其他屏幕的鼠标移动事件，防止覆盖光标状态或跨屏局部坐标串屏。
+                if self
+                    .drag
+                    .as_ref()
+                    .is_some_and(|d| d.window_id() != window_id)
+                {
+                    return;
+                }
+                let pt = Point {
+                    x: position.x.round() as i32,
+                    y: position.y.round() as i32,
+                };
+                self.cursor_window = Some(window_id);
+                self.cursor_pos = pt;
+
+                if let Some(drag) = self.drag.as_mut() {
+                    if let Some(pane) = self.panes.get(&window_id) {
+                        let (sw, sh) = (pane.surf_w, pane.surf_h);
+                        match drag {
+                            DragMode::NewSelection { start, moved, .. } => {
+                                if (pt.x - start.x).abs() > 4 || (pt.y - start.y).abs() > 4 {
+                                    if !*moved {
+                                        self.annotations.clear();
+                                        self.tool = ToolKind::Select;
+                                    }
+                                    *moved = true;
+                                }
+                                if *moved {
+                                    self.owner = Some(window_id);
+                                    self.selection =
+                                        Some(Rect::from_points(*start, pt).clamp_to(sw, sh));
+                                }
+                            }
+                            DragMode::MoveSelection {
+                                start_cursor,
+                                start_rect,
+                                ..
+                            } => {
+                                let dx = pt.x - start_cursor.x;
+                                let dy = pt.y - start_cursor.y;
+                                let nx = (start_rect.x + dx)
+                                    .clamp(0, (sw as i32 - start_rect.width as i32).max(0));
+                                let ny = (start_rect.y + dy)
+                                    .clamp(0, (sh as i32 - start_rect.height as i32).max(0));
+                                self.selection =
+                                    Some(Rect::new(nx, ny, start_rect.width, start_rect.height));
+                            }
+                            DragMode::ResizeSelection {
+                                handle,
+                                start_cursor,
+                                start_rect,
+                                ..
+                            } => {
+                                let dx = pt.x - start_cursor.x;
+                                let dy = pt.y - start_cursor.y;
+                                self.selection =
+                                    Some(handle.apply_drag(*start_rect, dx, dy, sw, sh));
+                            }
+                            DragMode::DrawShape { current, .. } => {
+                                if let Some(sel) = self.selection {
+                                    *current = (
+                                        (pt.x - sel.x).clamp(0, sel.width as i32) as f32,
+                                        (pt.y - sel.y).clamp(0, sel.height as i32) as f32,
+                                    );
+                                }
+                            }
+                            DragMode::DrawBrush { points, .. } => {
+                                if let Some(sel) = self.selection {
+                                    let p = (
+                                        (pt.x - sel.x).clamp(0, sel.width as i32) as f32,
+                                        (pt.y - sel.y).clamp(0, sel.height as i32) as f32,
+                                    );
+                                    if points
+                                        .last()
+                                        .map(|&(lx, ly)| (lx - p.0).hypot(ly - p.1) >= 2.0)
+                                        .unwrap_or(true)
+                                    {
+                                        points.push(p);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    self.request_redraw_all();
+                    return;
+                }
+
+                if self.owner.is_none() {
+                    self.refresh_hover_snap(window_id, pt, false);
+                    self.request_redraw_all();
+                    return;
+                }
+
+                if self.owner == Some(window_id)
+                    && let (Some(sel), Some(pane)) = (self.selection, self.panes.get(&window_id))
+                {
+                    let (_, buttons) = self.build_toolbar(pane, sel);
+                    let prev = self.hovered_toolbar_btn;
+                    self.hovered_toolbar_btn =
+                        buttons.iter().position(|b| b.rect.contains(pt.x, pt.y));
+                    let cursor = if self.hovered_toolbar_btn.is_some() {
+                        CursorIcon::Pointer
+                    } else if self.tool == ToolKind::Text && sel.contains(pt.x, pt.y) {
+                        CursorIcon::Text
+                    } else if self.tool != ToolKind::Select && sel.contains(pt.x, pt.y) {
+                        CursorIcon::Crosshair
+                    } else if self.annotations.is_empty() {
+                        if let Some(h) =
+                            ResizeHandle::hit_test(sel, pt.x, pt.y, (8.0 * pane.scale) as i32)
+                        {
+                            handle_cursor(h)
+                        } else if sel.contains(pt.x, pt.y) {
+                            CursorIcon::Move
+                        } else {
+                            CursorIcon::Crosshair
+                        }
+                    } else {
+                        CursorIcon::Default
+                    };
+                    pane.window.set_cursor(cursor);
+                    if prev != self.hovered_toolbar_btn {
+                        pane.window.request_redraw();
+                    }
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let pt = self.cursor_pos;
+                if button == MouseButton::Right && state == ElementState::Pressed {
+                    if self.text_edit.is_some() {
+                        self.commit_text_edit();
+                        self.request_redraw_all();
+                    } else if !self.annotations.is_empty() {
+                        self.annotations.undo();
+                        self.request_redraw_all();
+                    } else if self.selection.is_some() {
+                        self.owner = None;
+                        self.selection = None;
+                        self.tool = ToolKind::Select;
+                        self.drag = None;
+                        self.request_redraw_all();
+                    } else {
+                        self.outcome = Some(InteractiveOutcome::Cancelled);
+                        event_loop.exit();
+                    }
+                    return;
+                }
+                if button != MouseButton::Left {
+                    return;
+                }
+
+                match state {
+                    ElementState::Pressed => {
+                        // A. 工具条点击
+                        if self.owner == Some(window_id)
+                            && let (Some(sel), Some(pane)) =
+                                (self.selection, self.panes.get(&window_id))
+                        {
+                            let (_, buttons) = self.build_toolbar(pane, sel);
+                            if let Some(btn) = buttons.iter().find(|b| b.rect.contains(pt.x, pt.y))
+                            {
+                                self.handle_toolbar_action(btn.action, event_loop);
+                                return;
+                            }
+                        }
+
+                        // B. 已有选区
+                        if self.owner == Some(window_id)
+                            && let Some(sel) = self.selection
+                        {
+                            let now = Instant::now();
+                            let is_double = self
+                                .last_click
+                                .map(|(t, p, wid)| {
+                                    wid == window_id
+                                        && now.duration_since(t) < Duration::from_millis(320)
+                                        && (p.x - pt.x).abs() <= 6
+                                        && (p.y - pt.y).abs() <= 6
+                                })
+                                .unwrap_or(false);
+                            self.last_click = Some((now, pt, window_id));
+
+                            if is_double
+                                && self.tool == ToolKind::Select
+                                && self.text_edit.is_none()
+                                && sel.contains(pt.x, pt.y)
+                            {
+                                self.finish_capture(event_loop, false);
+                                return;
+                            }
+
+                            let scale = self.panes.get(&window_id).map(|p| p.scale).unwrap_or(1.0);
+                            let hit_r = (8.0 * scale) as i32;
+
+                            if self.tool == ToolKind::Text && sel.contains(pt.x, pt.y) {
+                                self.commit_text_edit();
+                                let rel_x = (pt.x - sel.x).max(4) as f32;
+                                let rel_y = (pt.y - sel.y).max(4) as f32;
+                                self.text_edit = Some(TextEditState {
+                                    x: rel_x,
+                                    y: rel_y,
+                                    text: String::new(),
+                                    preedit: String::new(),
+                                    font_size: 18.0 * scale,
+                                });
+                                self.set_owner_ime_allowed(true);
+                                self.sync_ime_cursor(window_id);
+                                self.request_redraw_all();
+                                return;
+                            }
+
+                            if self.text_edit.is_some() {
+                                self.commit_text_edit();
+                                self.request_redraw_all();
+                                return;
+                            }
+
+                            if self.tool != ToolKind::Select && sel.contains(pt.x, pt.y) {
+                                let rel = ((pt.x - sel.x) as f32, (pt.y - sel.y) as f32);
+                                if self.tool == ToolKind::StepBadge {
+                                    let num = self.annotations.next_step_number();
+                                    self.annotations.push(Annotation::StepBadge {
+                                        cx: rel.0,
+                                        cy: rel.1,
+                                        number: num,
+                                        color: self.active_color(),
+                                        radius: 13.0 * scale,
+                                    });
+                                    self.request_redraw_all();
+                                } else if self.tool == ToolKind::Brush {
+                                    self.drag = Some(DragMode::DrawBrush {
+                                        window_id,
+                                        points: vec![rel],
+                                    });
+                                } else {
+                                    self.drag = Some(DragMode::DrawShape {
+                                        window_id,
+                                        tool: self.tool,
+                                        start: rel,
+                                        current: rel,
+                                    });
+                                }
+                                return;
+                            }
+
+                            if self.annotations.is_empty() {
+                                if let Some(handle) = ResizeHandle::hit_test(sel, pt.x, pt.y, hit_r)
+                                {
+                                    self.drag = Some(DragMode::ResizeSelection {
+                                        window_id,
+                                        handle,
+                                        start_cursor: pt,
+                                        start_rect: sel,
+                                    });
+                                    return;
+                                }
+                                if sel.contains(pt.x, pt.y) {
+                                    self.drag = Some(DragMode::MoveSelection {
+                                        window_id,
+                                        start_cursor: pt,
+                                        start_rect: sel,
+                                    });
+                                    return;
+                                }
+                            } else {
+                                // 已有标注时单击选区内外不再误清标注（双击选区仍直接确认，右键撤销）。
+                                return;
+                            }
+                        }
+
+                        // C. 新选区（仅在当前无标注时允许直接新框选；优先控件吸边，其次整窗吸边）
+                        if !self.annotations.is_empty() {
+                            return;
+                        }
+                        let snap_fallback = if self.owner.is_none() {
+                            self.hovered_control
+                                .as_ref()
+                                .filter(|(wid, r, _)| *wid == window_id && r.contains(pt.x, pt.y))
+                                .map(|(_, r, _)| *r)
+                                .or_else(|| {
+                                    self.hovered_window
+                                        .as_ref()
+                                        .filter(|(wid, sw)| {
+                                            *wid == window_id && sw.rect.contains(pt.x, pt.y)
+                                        })
+                                        .map(|(_, sw)| sw.rect)
+                                })
+                        } else {
+                            None
+                        };
+                        self.commit_text_edit();
+                        self.drag = Some(DragMode::NewSelection {
+                            window_id,
+                            start: pt,
+                            moved: false,
+                            snap_fallback,
+                        });
+                        self.request_redraw_all();
+                    }
+                    ElementState::Released => {
+                        if self
+                            .drag
+                            .as_ref()
+                            .is_some_and(|d| d.window_id() != window_id)
+                        {
+                            return;
+                        }
+                        let scale = self.owner_scale();
+                        let draft_before_drop = self.draft_annotation(scale);
+                        let Some(drag) = self.drag.take() else {
+                            return;
+                        };
+                        match drag {
+                            DragMode::NewSelection {
+                                moved: false,
+                                snap_fallback: Some(rect),
+                                ..
+                            } => {
+                                self.owner = Some(window_id);
+                                self.selection = Some(rect);
+                            }
+                            DragMode::NewSelection { moved: false, .. } => {
+                                // 未拖动时保留已有选区；仅当原本无选区时保持空闲。
+                                if self.owner.is_none() {
+                                    self.selection = None;
+                                }
+                            }
+                            DragMode::DrawShape {
+                                start: (x0, y0),
+                                current: (x1, y1),
+                                ..
+                            } => {
+                                if (x1 - x0).hypot(y1 - y0) >= 4.0
+                                    && let Some(a) = draft_before_drop
+                                {
+                                    self.annotations.push(a);
+                                }
+                            }
+                            DragMode::DrawBrush { points, .. } if points.len() >= 2 => {
+                                self.annotations.push(Annotation::Brush {
+                                    points,
+                                    color: self.active_color(),
+                                    stroke_width: self.stroke_width,
+                                });
+                            }
+                            _ => {}
+                        }
+                        self.request_redraw_all();
+                    }
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                let cmd = self.modifiers.super_key() || self.modifiers.control_key();
+                let active_cursor_wid = self.cursor_window.unwrap_or(window_id);
+
+                if self.text_edit.is_some() {
+                    match event.logical_key {
+                        Key::Named(NamedKey::Escape) => {
+                            self.commit_text_edit();
+                            self.request_redraw_all();
+                            return;
+                        }
+                        Key::Named(NamedKey::Enter) => {
+                            if self.modifiers.shift_key() {
+                                if let Some(edit) = self.text_edit.as_mut() {
+                                    edit.text.push('\n');
+                                }
+                                self.sync_ime_cursor(window_id);
+                            } else {
+                                self.commit_text_edit();
+                            }
+                            self.request_redraw_all();
+                            return;
+                        }
+                        Key::Named(NamedKey::Backspace) => {
+                            if let Some(edit) = self.text_edit.as_mut()
+                                && edit.preedit.is_empty()
+                            {
+                                edit.text.pop();
+                            }
+                            self.sync_ime_cursor(window_id);
+                            self.request_redraw_all();
+                            return;
+                        }
+                        Key::Character(ref ch) if cmd && ch.eq_ignore_ascii_case("v") => {
+                            if let Some(pasted) = clipboard::read_text() {
+                                if let Some(edit) = self.text_edit.as_mut() {
+                                    edit.text.push_str(&pasted.replace("\r\n", "\n"));
+                                }
+                                self.sync_ime_cursor(window_id);
+                                self.request_redraw_all();
+                            }
+                            return;
+                        }
+                        _ => {
+                            if !cmd && let Some(txt) = &event.text {
+                                let printable: String =
+                                    txt.chars().filter(|c| !c.is_control()).collect();
+                                if !printable.is_empty() {
+                                    if let Some(edit) = self.text_edit.as_mut()
+                                        && edit.preedit.is_empty()
+                                    {
+                                        edit.text.push_str(&printable);
+                                    }
+                                    self.sync_ime_cursor(window_id);
+                                    self.request_redraw_all();
+                                }
+                            }
+                            return;
+                        }
+                    }
+                }
+
+                match event.logical_key {
+                    Key::Named(NamedKey::Escape) => {
+                        self.outcome = Some(InteractiveOutcome::Cancelled);
+                        event_loop.exit();
+                    }
+                    Key::Named(NamedKey::Tab) if self.owner.is_none() => {
+                        self.control_snap_enabled = !self.control_snap_enabled;
+                        self.refresh_hover_snap(active_cursor_wid, self.cursor_pos, true);
+                        self.request_redraw_all();
+                    }
+                    Key::Named(NamedKey::Enter) => {
+                        if self.selection.is_some() {
+                            self.finish_capture(event_loop, false);
+                        } else if let Some((wid, rect, _)) = self.hovered_control.clone() {
+                            self.owner = Some(wid);
+                            self.selection = Some(rect);
+                            self.finish_capture(event_loop, false);
+                        } else if let Some((wid, sw)) = self.hovered_window.clone() {
+                            self.owner = Some(wid);
+                            self.selection = Some(sw.rect);
+                            self.finish_capture(event_loop, false);
+                        }
+                    }
+                    Key::Character(ref ch) => {
+                        let c = ch.to_ascii_lowercase();
+                        match c.as_str() {
+                            "c" if self.selection.is_none() => {
+                                if let Some(pane) = self.panes.get(&active_cursor_wid) {
+                                    let (r, g, b) =
+                                        pane.pixel_rgb(self.cursor_pos.x, self.cursor_pos.y);
+                                    let hex = format!("#{r:02X}{g:02X}{b:02X}");
+                                    let copied = if self.options.copy_to_clipboard {
+                                        match clipboard::copy_text(&hex) {
+                                            Ok(()) => true,
+                                            Err(err) => {
+                                                self.error = Some(AppError::capture(err));
+                                                event_loop.exit();
+                                                return;
+                                            }
+                                        }
+                                    } else {
+                                        false
+                                    };
+                                    self.outcome = Some(InteractiveOutcome::ColorCopied {
+                                        hex,
+                                        copied_to_clipboard: copied,
+                                    });
+                                    event_loop.exit();
+                                }
+                            }
+                            "1" => self.toggle_tool(ToolKind::Rect),
+                            "2" => self.toggle_tool(ToolKind::Ellipse),
+                            "3" => self.toggle_tool(ToolKind::Arrow),
+                            "4" => self.toggle_tool(ToolKind::Brush),
+                            "5" => self.toggle_tool(ToolKind::Mosaic),
+                            "6" => self.toggle_tool(ToolKind::StepBadge),
+                            "7" | "t" if self.selection.is_some() => {
+                                self.toggle_tool(ToolKind::Text)
+                            }
+                            "f" if self.selection.is_some() => {
+                                self.finish_capture(event_loop, true);
+                            }
+                            "r" => {
+                                self.color_idx = (self.color_idx + 1) % PALETTE.len();
+                                self.request_redraw_all();
+                            }
+                            "p" => {
+                                if self.modifiers.shift_key() {
+                                    self.beautify_preset = self.beautify_preset.next();
+                                    self.beautify_enabled = true;
+                                } else {
+                                    self.beautify_enabled = !self.beautify_enabled;
+                                }
+                                self.request_redraw_all();
+                            }
+                            "[" => {
+                                self.stroke_width = (self.stroke_width - 1.0).max(2.0);
+                            }
+                            "]" => {
+                                self.stroke_width = (self.stroke_width + 1.0).min(12.0);
+                            }
+                            "z" if cmd || self.selection.is_some() => {
+                                self.annotations.undo();
+                                self.request_redraw_all();
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl OverlayApp {
+    fn toggle_tool(&mut self, next: ToolKind) {
+        self.commit_text_edit();
+        self.tool = if self.tool == next {
+            ToolKind::Select
+        } else {
+            next
+        };
+        self.request_redraw_all();
+    }
+
+    fn handle_toolbar_action(&mut self, action: ToolbarAction, event_loop: &ActiveEventLoop) {
+        match action {
+            ToolbarAction::Tool(t) => self.toggle_tool(t),
+            ToolbarAction::CycleColor => {
+                self.color_idx = (self.color_idx + 1) % PALETTE.len();
+                self.request_redraw_all();
+            }
+            ToolbarAction::ToggleBeautify => {
+                if self.beautify_enabled {
+                    self.beautify_preset = self.beautify_preset.next();
+                    if self.beautify_preset == BeautifyPreset::Ocean {
+                        self.beautify_enabled = false;
+                    }
+                } else {
+                    self.beautify_enabled = true;
+                }
+                self.request_redraw_all();
+            }
+            ToolbarAction::Pin => {
+                self.finish_capture(event_loop, true);
+            }
+            ToolbarAction::Undo => {
+                self.commit_text_edit();
+                self.annotations.undo();
+                self.request_redraw_all();
+            }
+            ToolbarAction::Cancel => {
+                self.outcome = Some(InteractiveOutcome::Cancelled);
+                event_loop.exit();
+            }
+            ToolbarAction::Confirm => {
+                self.finish_capture(event_loop, false);
+            }
+        }
+    }
+}
+
+/// 隔离标准流拉起独立钉图子进程（Stdio::null() + Windows 禁用句柄继承与隐藏控制台窗），
+/// 防止继承父进程 stdout/stderr 管道挂住宿主/MCP；
+/// 使用 `--x={x}` 形式确保副屏负坐标被 clap 正确解析，并在 spawn 失败时经 RAII 删除临时图。
+fn spawn_detached_pin(png_bytes: &[u8], x: i32, y: i32) -> Result<(), AppError> {
+    let exe =
+        std::env::current_exe().map_err(|e| AppError::io(format!("无法定位可执行文件: {e}")))?;
+    let tmp = create_private_temp_file("foldcap-pin", "png", Some(png_bytes))?;
+    let guard = TempFileGuard::new(tmp);
+    platform::disable_stdio_inheritance();
+
+    let mut cmd = Command::new(exe);
+    cmd.arg("pin")
+        .arg("--file")
+        .arg(guard.path())
+        .arg(format!("--x={x}"))
+        .arg(format!("--y={y}"))
+        .arg("--delete-after-load")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn()
+        .map_err(|e| AppError::capture(format!("启动钉图子进程失败: {e}")))?;
+    // spawn 成功后移交临时文件所有权给钉图子进程（--delete-after-load 负责清理）
+    let _ = guard.disarm();
+    Ok(())
+}
+
+/// 启动原生零 WebView 交互式截图遮罩（覆盖所有显示器）。
+pub fn run_interactive_capture(
+    options: InteractiveOptions,
+) -> Result<InteractiveOutcome, AppError> {
+    let started_at = Instant::now();
+    let (frozen_monitors, grab_ms, windows_ms) = freeze_all_monitors()?;
+    let event_loop =
+        EventLoop::new().map_err(|e| AppError::capture(format!("无法创建原生事件循环: {e}")))?;
+
+    let mut app = OverlayApp {
+        beautify_enabled: options.beautify,
+        beautify_preset: options.beautify_preset,
+        options,
+        frozen_monitors,
+        grab_ms,
+        windows_ms,
+        started_at,
+        overlay_ready_ms: 0,
+        panes: HashMap::new(),
+        owner: None,
+        selection: None,
+        hovered_window: None,
+        hovered_control: None,
+        control_snap_enabled: true,
+        last_ax_probe: (Instant::now(), Point { x: -1, y: -1 }),
+        cursor_window: None,
+        cursor_pos: Point { x: 0, y: 0 },
+        tool: ToolKind::Select,
+        color_idx: 0,
+        stroke_width: 3.0,
+        annotations: AnnotationStack::default(),
+        text_edit: None,
+        drag: None,
+        modifiers: ModifiersState::empty(),
+        last_click: None,
+        hovered_toolbar_btn: None,
+        outcome: None,
+        error: None,
+    };
+
+    event_loop
+        .run_app(&mut app)
+        .map_err(|e| AppError::capture(format!("交互截图事件循环异常: {e}")))?;
+
+    if let Some(err) = app.error {
+        return Err(err);
+    }
+    Ok(app.outcome.unwrap_or(InteractiveOutcome::Cancelled))
+}
+
+fn draw_active_text_editor(pixmap: &mut Pixmap, edit: &TextEditState, color: Color, scale: f32) {
+    let combined = format!("{}{}", edit.text, edit.preedit);
+    let (tw, th) = measure_multiline_text(&combined, edit.font_size);
+    let pad = 6.0 * scale;
+    let bx = (edit.x - pad).max(1.0);
+    let by = (edit.y - pad).max(1.0);
+    let bw = (tw + pad * 2.0 + 8.0 * scale).max(48.0 * scale);
+    let bh = (th + pad * 2.0).max(edit.font_size + pad * 2.0);
+
+    if let Some(path) = rounded_rect_path(bx, by, bw, bh, 5.0 * scale) {
+        let mut bg = Paint::default();
+        bg.set_color(Color::from_rgba8(15, 23, 42, 130));
+        bg.anti_alias = true;
+        pixmap.fill_path(&path, &bg, FillRule::Winding, Transform::identity(), None);
+
+        let mut border = Paint::default();
+        border.set_color(Color::from_rgba8(56, 189, 248, 230));
+        border.anti_alias = true;
+        pixmap.stroke_path(
+            &path,
+            &border,
+            &Stroke {
+                width: 1.5 * scale,
+                ..Stroke::default()
+            },
+            Transform::identity(),
+            None,
+        );
+    }
+
+    draw_multiline_text_annotation(pixmap, edit.x, edit.y, &combined, color, edit.font_size);
+
+    let lines: Vec<&str> = combined.split('\n').collect();
+    let last_line = lines.last().copied().unwrap_or("");
+    let line_h = (edit.font_size * 1.32).ceil();
+    let (lw, _) = measure_text(last_line, edit.font_size);
+    let caret_x = edit.x + lw + 2.0;
+    let caret_y = edit.y + (lines.len().saturating_sub(1)) as f32 * line_h;
+
+    let mut caret_paint = Paint::default();
+    caret_paint.set_color(Color::WHITE);
+    if let Some(r) = SkRect::from_xywh(caret_x, caret_y, 2.0 * scale, edit.font_size * 1.05) {
+        pixmap.fill_rect(r, &caret_paint, Transform::identity(), None);
+    }
+
+    if !edit.preedit.is_empty() {
+        let (pw, _) = measure_text(&edit.preedit, edit.font_size);
+        let ux = (caret_x - pw - 2.0).max(edit.x);
+        let uy = caret_y + edit.font_size * 1.05;
+        let mut u_paint = Paint::default();
+        u_paint.set_color(Color::from_rgba8(56, 189, 248, 255));
+        if let Some(r) = SkRect::from_xywh(ux, uy, pw.max(6.0), 2.0 * scale) {
+            pixmap.fill_rect(r, &u_paint, Transform::identity(), None);
+        }
+    }
+}
+
+fn handle_cursor(h: ResizeHandle) -> CursorIcon {
+    match h {
+        ResizeHandle::NorthWest | ResizeHandle::SouthEast => CursorIcon::NwseResize,
+        ResizeHandle::NorthEast | ResizeHandle::SouthWest => CursorIcon::NeswResize,
+        ResizeHandle::North | ResizeHandle::South => CursorIcon::NsResize,
+        ResizeHandle::East | ResizeHandle::West => CursorIcon::EwResize,
+    }
+}
+
+fn sample_xrgb(bright: &[u32], sw: u32, sh: u32, x: i32, y: i32) -> (u8, u8, u8) {
+    if sw == 0 || sh == 0 || bright.is_empty() {
+        return (0, 0, 0);
+    }
+    let cx = x.clamp(0, sw as i32 - 1) as usize;
+    let cy = y.clamp(0, sh as i32 - 1) as usize;
+    let px = bright[cy * sw as usize + cx];
+    (
+        ((px >> 16) & 0xff) as u8,
+        ((px >> 8) & 0xff) as u8,
+        (px & 0xff) as u8,
+    )
+}
+
+fn fill_rect_xrgb(buf: &mut [u32], bw: usize, bh: usize, rect: Rect, color: u32) {
+    let clamped = rect.clamp_to(bw as u32, bh as u32);
+    let x0 = clamped.x as usize;
+    let y0 = clamped.y as usize;
+    let rw = clamped.width as usize;
+    let rh = clamped.height as usize;
+    for y in y0..(y0 + rh) {
+        let row = &mut buf[y * bw + x0..y * bw + x0 + rw];
+        row.fill(color);
+    }
+}
+
+fn draw_rect_outline_xrgb(buf: &mut [u32], bw: usize, bh: usize, rect: Rect, t: i32, color: u32) {
+    fill_rect_xrgb(
+        buf,
+        bw,
+        bh,
+        Rect::new(rect.x, rect.y, rect.width, t as u32),
+        color,
+    );
+    fill_rect_xrgb(
+        buf,
+        bw,
+        bh,
+        Rect::new(rect.x, rect.bottom() - t, rect.width, t as u32),
+        color,
+    );
+    fill_rect_xrgb(
+        buf,
+        bw,
+        bh,
+        Rect::new(rect.x, rect.y, t as u32, rect.height),
+        color,
+    );
+    fill_rect_xrgb(
+        buf,
+        bw,
+        bh,
+        Rect::new(rect.right() - t, rect.y, t as u32, rect.height),
+        color,
+    );
+}
+
+fn blit_pixmap(buf: &mut [u32], bw: usize, bh: usize, pm: &Pixmap, dst_x: i32, dst_y: i32) {
+    let pw = pm.width() as i32;
+    let ph = pm.height() as i32;
+    let src = pm.data();
+    for sy in 0..ph {
+        let dy = dst_y + sy;
+        if dy < 0 || dy >= bh as i32 {
+            continue;
+        }
+        let dst_row = dy as usize * bw;
+        let src_row = sy as usize * pw as usize;
+        for sx in 0..pw {
+            let dx = dst_x + sx;
+            if dx < 0 || dx >= bw as i32 {
+                continue;
+            }
+            let si = (src_row + sx as usize) * 4;
+            let a = src[si + 3] as u32;
+            if a == 0 {
+                continue;
+            }
+            let r = src[si] as u32;
+            let g = src[si + 1] as u32;
+            let b = src[si + 2] as u32;
+            let di = dst_row + dx as usize;
+            if a == 255 {
+                buf[di] = (r << 16) | (g << 8) | b;
+            } else {
+                let inv = 255 - a;
+                let dst = buf[di];
+                let dr = (dst >> 16) & 0xff;
+                let dg = (dst >> 8) & 0xff;
+                let db = dst & 0xff;
+                let or = (r + ((dr * inv + 127) / 255)).min(255);
+                let og = (g + ((dg * inv + 127) / 255)).min(255);
+                let ob = (b + ((db * inv + 127) / 255)).min(255);
+                buf[di] = (or << 16) | (og << 8) | ob;
+            }
+        }
+    }
+}
+
+fn draw_pill_badge(buf: &mut [u32], bw: usize, bh: usize, text: &str, x: i32, y: i32, scale: f32) {
+    let font_px = 13.0 * scale;
+    let (tw, th) = measure_text(text, font_px);
+    let pad_x = 10.0 * scale;
+    let pad_y = 5.0 * scale;
+    let pw = (tw + pad_x * 2.0).ceil().max(24.0) as u32;
+    let ph = (th + pad_y * 2.0).ceil().max(20.0) as u32;
+    let Some(mut pm) = Pixmap::new(pw, ph) else {
+        return;
+    };
+
+    if let Some(path) = rounded_rect_path(0.0, 0.0, pw as f32, ph as f32, 6.0 * scale) {
+        let mut bg = Paint::default();
+        bg.set_color(Color::from_rgba8(15, 23, 42, 224));
+        bg.anti_alias = true;
+        pm.fill_path(&path, &bg, FillRule::Winding, Transform::identity(), None);
+        let mut border = Paint::default();
+        border.set_color(Color::from_rgba8(255, 255, 255, 40));
+        border.anti_alias = true;
+        pm.stroke_path(
+            &path,
+            &border,
+            &Stroke {
+                width: 1.0,
+                ..Stroke::default()
+            },
+            Transform::identity(),
+            None,
+        );
+    }
+    draw_text(&mut pm, text, pad_x, pad_y, font_px, Color::WHITE);
+
+    let cx = x.clamp(8, (bw as i32 - pw as i32 - 8).max(8));
+    let cy = y.clamp(8, (bh as i32 - ph as i32 - 8).max(8));
+    blit_pixmap(buf, bw, bh, &pm, cx, cy);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_magnifier(
+    buf: &mut [u32],
+    bw: usize,
+    bh: usize,
+    bright: &[u32],
+    sw: u32,
+    sh: u32,
+    scale: f32,
+    cursor: Point,
+) {
+    let s = scale.max(1.0);
+    let cells = 13_i32;
+    let half = cells / 2;
+    let cell_px = (9.0 * s).round().max(8.0) as i32;
+    let grid_side = cells * cell_px;
+    let footer_h = (42.0 * s).round() as i32;
+    let box_w = grid_side + 4;
+    let box_h = grid_side + footer_h + 4;
+    let offset = (20.0 * s).round() as i32;
+
+    let mut bx = cursor.x + offset;
+    let mut by = cursor.y + offset;
+    if bx + box_w > bw as i32 - 8 {
+        bx = cursor.x - offset - box_w;
+    }
+    if by + box_h > bh as i32 - 8 {
+        by = cursor.y - offset - box_h;
+    }
+    bx = bx.clamp(8, (bw as i32 - box_w - 8).max(8));
+    by = by.clamp(8, (bh as i32 - box_h - 8).max(8));
+
+    fill_rect_xrgb(
+        buf,
+        bw,
+        bh,
+        Rect::new(bx, by, box_w as u32, box_h as u32),
+        0x001E293B,
+    );
+    draw_rect_outline_xrgb(
+        buf,
+        bw,
+        bh,
+        Rect::new(bx, by, box_w as u32, box_h as u32),
+        2,
+        0x0064748B,
+    );
+
+    for dy in -half..=half {
+        for dx in -half..=half {
+            let (r, g, b) = sample_xrgb(bright, sw, sh, cursor.x + dx, cursor.y + dy);
+            let col = ((r as u32) << 16) | ((g as u32) << 8) | b as u32;
+            let px = bx + 2 + (dx + half) * cell_px;
+            let py = by + 2 + (dy + half) * cell_px;
+            fill_rect_xrgb(
+                buf,
+                bw,
+                bh,
+                Rect::new(px, py, cell_px as u32, cell_px as u32),
+                col,
+            );
+        }
+    }
+
+    let cx = bx + 2 + half * cell_px;
+    let cy = by + 2 + half * cell_px;
+    draw_rect_outline_xrgb(
+        buf,
+        bw,
+        bh,
+        Rect::new(cx, cy, cell_px as u32, cell_px as u32),
+        2,
+        0x0038BDF8,
+    );
+
+    let (r, g, b) = sample_xrgb(bright, sw, sh, cursor.x, cursor.y);
+    let line1 = format!("({}, {})  #{r:02X}{g:02X}{b:02X}", cursor.x, cursor.y);
+    let line2 = format!("RGB({r},{g},{b})  [C]复制");
+
+    if let Some(mut footer) = Pixmap::new(grid_side as u32, footer_h as u32) {
+        let mut bg = Paint::default();
+        bg.set_color(Color::from_rgba8(15, 23, 42, 240));
+        if let Some(rect) = SkRect::from_xywh(0.0, 0.0, grid_side as f32, footer_h as f32) {
+            footer.fill_rect(rect, &bg, Transform::identity(), None);
+        }
+        let mut swatch = Paint::default();
+        swatch.set_color(Color::from_rgba8(r, g, b, 255));
+        if let Some(sr) = SkRect::from_xywh(6.0 * s, 6.0 * s, 10.0 * s, 10.0 * s) {
+            footer.fill_rect(sr, &swatch, Transform::identity(), None);
+        }
+        draw_text(
+            &mut footer,
+            &line1,
+            20.0 * s,
+            4.0 * s,
+            11.0 * s,
+            Color::WHITE,
+        );
+        draw_text(
+            &mut footer,
+            &line2,
+            6.0 * s,
+            21.0 * s,
+            10.5 * s,
+            Color::from_rgba8(148, 163, 184, 255),
+        );
+        blit_pixmap(buf, bw, bh, &footer, bx + 2, by + 2 + grid_side);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_toolbar(
+    buf: &mut [u32],
+    bw: usize,
+    bh: usize,
+    bar_rect: Rect,
+    buttons: &[ToolbarButton],
+    active_tool: ToolKind,
+    active_color: RgbaColor,
+    beautify_enabled: bool,
+    can_undo: bool,
+    hovered_btn: Option<usize>,
+    scale: f32,
+) {
+    let Some(mut pm) = Pixmap::new(bar_rect.width, bar_rect.height) else {
+        return;
+    };
+
+    if let Some(path) = rounded_rect_path(
+        0.0,
+        0.0,
+        bar_rect.width as f32,
+        bar_rect.height as f32,
+        10.0 * scale,
+    ) {
+        let mut bg = Paint::default();
+        bg.set_color(Color::from_rgba8(15, 23, 42, 236));
+        bg.anti_alias = true;
+        pm.fill_path(&path, &bg, FillRule::Winding, Transform::identity(), None);
+
+        let mut border = Paint::default();
+        border.set_color(Color::from_rgba8(255, 255, 255, 42));
+        border.anti_alias = true;
+        pm.stroke_path(
+            &path,
+            &border,
+            &Stroke {
+                width: 1.0 * scale,
+                ..Stroke::default()
+            },
+            Transform::identity(),
+            None,
+        );
+    }
+
+    for (idx, btn) in buttons.iter().enumerate() {
+        let lx = (btn.rect.x - bar_rect.x) as f32;
+        let ly = (btn.rect.y - bar_rect.y) as f32;
+        let bw_f = btn.rect.width as f32;
+        let bh_f = btn.rect.height as f32;
+
+        let is_selected = match btn.action {
+            ToolbarAction::Tool(t) => t == active_tool,
+            ToolbarAction::ToggleBeautify => beautify_enabled,
+            _ => false,
+        };
+        let is_hovered = hovered_btn == Some(idx);
+
+        if (is_selected || is_hovered || btn.action == ToolbarAction::Confirm)
+            && let Some(rpath) = rounded_rect_path(lx, ly, bw_f, bh_f, 7.0 * scale)
+        {
+            let mut fill = Paint::default();
+            let c = if btn.action == ToolbarAction::Confirm {
+                if is_hovered {
+                    Color::from_rgba8(22, 163, 74, 255)
+                } else {
+                    Color::from_rgba8(34, 197, 94, 235)
+                }
+            } else if is_selected {
+                Color::from_rgba8(56, 189, 248, 72)
+            } else {
+                Color::from_rgba8(255, 255, 255, 34)
+            };
+            fill.set_color(c);
+            fill.anti_alias = true;
+            pm.fill_path(
+                &rpath,
+                &fill,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
+
+        let icon_color = match btn.action {
+            ToolbarAction::CycleColor => active_color.to_skia(),
+            ToolbarAction::ToggleBeautify if beautify_enabled => {
+                Color::from_rgba8(192, 132, 252, 255)
+            }
+            ToolbarAction::Pin => Color::from_rgba8(251, 191, 36, 255),
+            ToolbarAction::Undo if !can_undo => Color::from_rgba8(100, 116, 139, 170),
+            ToolbarAction::Cancel => Color::from_rgba8(248, 113, 113, 255),
+            ToolbarAction::Confirm => Color::WHITE,
+            ToolbarAction::Tool(t) if t == active_tool => Color::from_rgba8(56, 189, 248, 255),
+            _ => Color::from_rgba8(226, 232, 240, 255),
+        };
+        draw_icon(
+            &mut pm,
+            btn.icon,
+            lx + bw_f * 0.5,
+            ly + bh_f * 0.5,
+            bw_f,
+            icon_color,
+        );
+    }
+
+    blit_pixmap(buf, bw, bh, &pm, bar_rect.x, bar_rect.y);
+
+    if let Some(idx) = hovered_btn
+        && let Some(btn) = buttons.get(idx)
+    {
+        draw_pill_badge(
+            buf,
+            bw,
+            bh,
+            btn.tooltip,
+            btn.rect.x,
+            bar_rect.bottom() + (6.0 * scale).round() as i32,
+            scale,
+        );
+    }
+}

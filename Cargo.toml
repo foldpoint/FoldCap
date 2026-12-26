@@ -1,0 +1,59 @@
+[package]
+name = "foldcap"
+version = "0.1.0-alpha.1"
+edition = "2024"
+rust-version = "1.89"
+authors = ["Foldpoint"]
+license = "Apache-2.0"
+description = "FoldCap by Foldpoint — Cross-platform native lightweight screenshot engine for desktop apps and AI agents (CLI + MCP)."
+repository = "https://github.com/foldpoint/FoldCap"
+homepage = "https://github.com/foldpoint/FoldCap"
+readme = "README.md"
+
+[features]
+default = []
+# 面向 Windows 7 SP1（含 32 位 i686 与 64 位 x86_64）通过 YY-Thunks 兼容 Rust std 的 Win8/10 API
+win7 = ["dep:thunk-rs"]
+
+[dependencies]
+arboard = "3.7"
+base64 = "0.23"
+clap = { version = "4.6", features = ["derive"] }
+fontdue = "0.9"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+raw-window-handle = "0.6"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+softbuffer = "0.4"
+tiny-skia = "0.12"
+winit = "0.30"
+xcap = "0.11"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSView", "NSWindow", "NSApplication", "NSRunningApplication", "NSScreen", "NSCursor"] }
+objc2-core-foundation = { version = "0.3", features = ["CFArray", "CFDictionary", "CFNumber", "CFString", "CFCGTypes"] }
+objc2-core-graphics = { version = "0.3", features = ["CGGeometry", "CGWindow"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "windows")'.build-dependencies]
+thunk-rs = { version = "0.3", default-features = false, features = ["win7"], optional = true }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

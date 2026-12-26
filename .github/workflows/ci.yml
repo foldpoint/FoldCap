@@ -1,0 +1,169 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: Format & Clippy
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+
+  macos:
+    name: macOS (arm64)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --all-targets
+      - name: Build release binary (with remapped paths)
+        run: |
+          export RUSTFLAGS="--remap-path-prefix=$HOME=/builder --remap-path-prefix=$PWD=/foldcap"
+          cargo build --release
+      - name: Verify no absolute home path or username leaks in release binary
+        run: |
+          if strings target/release/foldcap | grep -E "/Users/|/home/|$(whoami)"; then
+            echo "Found leaked local path or username in binary"
+            exit 1
+          fi
+
+  windows:
+    name: Windows (${{ matrix.label }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: x64-win7-compat
+            target: x86_64-pc-windows-msvc
+            features: --features win7
+          - label: x86-32bit-win7-compat
+            target: i686-pc-windows-msvc
+            features: --features win7
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Fetch and SHA-256 verify VC-LTL5 and YY-Thunks (avoid unverified curl -k)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $deps = Join-Path $env:RUNNER_TEMP "win7-thunks"
+          New-Item -ItemType Directory -Force -Path $deps | Out-Null
+
+          $vcUrl = "https://github.com/Chuyu-Team/VC-LTL5/releases/download/v5.2.2/VC-LTL-Binary.7z"
+          $vcSha = "04AA46A7D2AF655BCF42C4937504525EB7E66A75910ED42FD25A1CDCEC587DF0"
+          $vcArchive = Join-Path $deps "VC-LTL-Binary.7z"
+          $vcDir = Join-Path $deps "VC-LTL-5.2.2"
+          Invoke-WebRequest -Uri $vcUrl -OutFile $vcArchive
+          $actualVc = (Get-FileHash -Algorithm SHA256 -Path $vcArchive).Hash
+          if ($actualVc -ne $vcSha) { throw "VC-LTL5 SHA-256 mismatch: $actualVc" }
+          & 7z x -aoa $vcArchive "-o$vcDir"
+          if ($LASTEXITCODE -ne 0) { throw "7z failed to extract VC-LTL5" }
+
+          $yyUrl = "https://github.com/Chuyu-Team/YY-Thunks/releases/download/v1.1.7/YY-Thunks-Objs.zip"
+          $yySha = "C3066F3F074EBC2A89B2DEF5F427BDEA238DEE17349D2BAB579AF519781691AB"
+          $yyArchive = Join-Path $deps "YY-Thunks-Objs.zip"
+          $yyDir = Join-Path $deps "YY-Thunks-1.1.7"
+          Invoke-WebRequest -Uri $yyUrl -OutFile $yyArchive
+          $actualYy = (Get-FileHash -Algorithm SHA256 -Path $yyArchive).Hash
+          if ($actualYy -ne $yySha) { throw "YY-Thunks SHA-256 mismatch: $actualYy" }
+          & 7z x -aoa $yyArchive "-o$yyDir"
+          if ($LASTEXITCODE -ne 0) { throw "7z failed to extract YY-Thunks" }
+
+          "VC_LTL=$vcDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "YY_THUNKS=$yyDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - run: cargo test --target ${{ matrix.target }} ${{ matrix.features }}
+      - name: Build Windows release (with remapped paths)
+        shell: pwsh
+        run: |
+          $env:RUSTFLAGS = "--remap-path-prefix=$($env:USERPROFILE)=/builder --remap-path-prefix=$PWD=/foldcap"
+          cargo build --release --target ${{ matrix.target }} ${{ matrix.features }}
+      - name: Audit Win7 PE static imports (block Win8/10-only and WinRT symbols)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = "target/${{ matrix.target }}/release/foldcap.exe"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dumpbin = Get-ChildItem -Path "$vsPath\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe | Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $dumpbin) { throw "dumpbin.exe not found" }
+          $imports = & $dumpbin /imports $exe | Out-String
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($imports)) {
+            throw "dumpbin /imports failed or returned empty output"
+          }
+          Write-Host "=== PE Imported DLLs ==="
+          $imports -split "`n" | Where-Object { $_ -match '\.dll\s*$' } | ForEach-Object { Write-Host $_.Trim() }
+          $forbidden = @(
+            'ProcessPrng',
+            'WaitOnAddress',
+            'WakeByAddressSingle',
+            'WakeByAddressAll',
+            'GetSystemTimePreciseAsFileTime',
+            'GetDpiForWindow',
+            'GetDpiForSystem',
+            'SetProcessDpiAwarenessContext',
+            'SetThreadDpiAwarenessContext',
+            'WindowsCreateString',
+            'RoOriginateErrorW',
+            'Shcore.dll',
+            'combase.dll',
+            'api-ms-win-core-synch-l1-2-0.dll',
+            'api-ms-win-core-winrt',
+            'api-ms-win-shcore'
+          )
+          $hits = @()
+          foreach ($sym in $forbidden) {
+            if ($imports -match [regex]::Escape($sym)) { $hits += $sym }
+          }
+          if ($hits.Count -gt 0) {
+            Write-Error "Forbidden Win8/10-only static imports detected for Win7 build: $($hits -join ', ')"
+            exit 1
+          }
+      - name: Verify no absolute user profile path leaks in Windows binary
+        shell: pwsh
+        run: |
+          $exe = "target/${{ matrix.target }}/release/foldcap.exe"
+          $bytes = [System.IO.File]::ReadAllBytes($exe)
+          $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
+          if ($ascii -match [regex]::Escape($env:USERPROFILE)) {
+            Write-Error "Found leaked USERPROFILE path in Windows binary"
+            exit 1
+          }
+
+  linux:
+    name: Linux (X11/Wayland build & test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux capture/window build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev libxcb-xfixes0-dev libdbus-1-dev libpipewire-0.3-dev libclang-dev
+      - run: cargo test --all-targets
+      - name: Build Linux release (with remapped paths)
+        run: |
+          export RUSTFLAGS="--remap-path-prefix=$HOME=/builder --remap-path-prefix=$PWD=/foldcap"
+          cargo build --release
+      - name: Verify no absolute home path or username leaks in Linux binary
+        run: |
+          if strings target/release/foldcap | grep -E "/Users/|/home/|$(whoami)"; then
+            echo "Found leaked local path or username in Linux binary"
+            exit 1
+          fi
