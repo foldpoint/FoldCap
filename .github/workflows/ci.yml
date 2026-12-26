@@ -12,8 +12,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  lint:
-    name: Format & Clippy
+  macos:
+    name: macOS (arm64 · Lint, Test & Release)
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -22,13 +22,6 @@ jobs:
           components: rustfmt, clippy
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets -- -D warnings
-
-  macos:
-    name: macOS (arm64)
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --all-targets
       - name: Build release binary (with remapped paths)
         run: |
