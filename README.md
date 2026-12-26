@@ -41,7 +41,7 @@ Desktop screenshot tooling is fragmented across personal utilities, embedded des
 |---|---|---|---|---|
 | **License** | Proprietary | Mostly **GPLv3** | Internal | **Apache-2.0 (permissive + patent grant)** |
 | **Target Platforms** | Usually single-OS | Flameshot: Win/Mac/Linux; Snow Shot: Win/macOS 15+ | Per-OS glue code | **macOS 12.3+, Windows 7–11 (x64 & x86), Linux** |
-| **Runtime Footprint** | Native app | Qt / WebView runtime | Embedded browser | **Single native binary (1.8 MB on macOS arm64, 0 third-party dylibs)** |
+| **Runtime Footprint** | Native app | Qt / WebView runtime | Embedded browser | **Single native binary (2.8 MB on macOS arm64, 0 third-party dylibs)** |
 | **Sidecar Contract** | Rarely standardized | Limited CLI | Custom per app | **Versioned JSON (`schema_version: 1`) + explicit exit codes (`0/1/2/10/11`)** |
 | **AI MCP Integration** | Rare | Snow Shot supports MCP | None | **Built-in stdio MCP server (no disk writes by default, `--interactive-only` privacy mode)** |
 
@@ -236,14 +236,15 @@ Mount the exact same binary over stdio in Claude Desktop, Cursor, T3 Code, or cu
 
 | Metric | Measured | Method / Notes |
 |---|---|---|
-| macOS arm64 release size | **1.8 MB** | `ls -lh target/release/foldcap` (`strip=true`, `lto=true`, `opt-level="z"`) |
+| macOS arm64 release size | **2.8 MB** | `ls -lh target/release/foldcap` (`strip=true`, `lto=true`, `opt-level="z"`, rendering code at `3`) |
 | macOS dynamic dependencies | **0 third-party dylibs** | `otool -L` links Apple system frameworks only (Linux links system X11/PipeWire libs) |
 | 3K Retina headless grab + PNG | **~99 ms** | `foldcap capture --json` (`grab ~77 ms` + `encode ~22 ms`) |
+| Overlay frame while dragging (3024×1964) | **~2 ms** move or resize, **~5–6 ms** drawing with 10 annotations | Synthetic frames on Apple M4 Pro, compose plus submit; the 120 Hz budget is 8.3 ms |
 | MCP `capture_screen` (1280px JPEG) | **~109 ms** | `grab ~42 ms` + resize & JPEG encode (~29 KB) |
 | Native window list (`windows`) | **~35 ms** | Cold process end-to-end (`CGWindowListCopyWindowInfo`) |
 | Overlay CJK hint (16 px) | **0.034 ms load, 0.218 ms first draw** | **10.39 MiB** peak process RSS through first draw. Previously 262.32 ms load, 0.139 ms first draw and 313.06 MiB peak |
 
-Run `cargo run --release --example text_bench -- sample.png` without screen recording access. Text results are medians of five fresh macOS arm64 processes using `Hiragino Sans GB.ttc` without flushing the OS file cache. Measuring an empty string initializes the font, then the example draws one line. Process RSS before loading, after loading and after drawing was 9.33, 9.56 and 10.39 MiB. The example measures RSS on macOS only and saves the sample after profiling. The release binary grew from 1,864,000 to 1,864,128 bytes.
+Run `cargo run --release --example text_bench -- sample.png` without screen recording access. Text results are medians of five fresh macOS arm64 processes using `Hiragino Sans GB.ttc` without flushing the OS file cache. Measuring an empty string initializes the font, then the example draws one line. Process RSS before loading, after loading and after drawing was 9.33, 9.56 and 10.39 MiB. The example measures RSS on macOS only and saves the sample after profiling.
 
 ### Known Limitations (`v0.1.0-alpha.1`)
 

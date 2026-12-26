@@ -35,9 +35,11 @@ libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSView", "NSWindow", "NSApplication", "NSRunningApplication", "NSScreen", "NSCursor"] }
+objc2-app-kit = { version = "0.3", features = ["objc2-quartz-core", "NSView", "NSWindow", "NSApplication", "NSRunningApplication", "NSScreen", "NSCursor"] }
 objc2-core-foundation = { version = "0.3", features = ["CFArray", "CFDictionary", "CFNumber", "CFString", "CFCGTypes"] }
-objc2-core-graphics = { version = "0.3", features = ["CGGeometry", "CGWindow"] }
+objc2-core-graphics = { version = "0.3", features = ["CGColorSpace", "CGGeometry", "CGWindow"] }
+objc2-io-surface = "0.3"
+objc2-quartz-core = { version = "0.3", features = ["CALayer", "CATransaction"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.59", features = [
@@ -59,3 +61,11 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# 逐像素绘制的热点按速度优化，其余依赖仍按体积优化；跟手与否取决于每帧能否赶上刷新率
+[profile.release.package.foldcap]
+opt-level = 3
+[profile.release.package.tiny-skia]
+opt-level = 3
+[profile.release.package.tiny-skia-path]
+opt-level = 3
