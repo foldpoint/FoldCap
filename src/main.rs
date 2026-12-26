@@ -121,6 +121,9 @@ enum Commands {
         #[arg(long)]
         delete_after_load: bool,
     },
+    /// 常驻菜单栏，用全局快捷键截图（双击 FoldCap.app 时自动进入）
+    #[cfg(target_os = "macos")]
+    App,
     /// 枚举当前所有显示器（JSON）
     Monitors,
     /// 枚举当前桌面可见窗口（JSON）
@@ -139,6 +142,17 @@ enum Commands {
         #[arg(long)]
         interactive_only: bool,
     },
+}
+
+#[cfg(target_os = "macos")]
+fn run_app() -> ExitCode {
+    match foldcap::app::run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{err}");
+            ExitCode::from(EXIT_RUNTIME_ERR)
+        }
+    }
 }
 
 fn exit_code_for_error(err: &AppError) -> ExitCode {
@@ -194,6 +208,10 @@ fn main() -> ExitCode {
     };
 
     match cli.command {
+        #[cfg(target_os = "macos")]
+        None if foldcap::app::launched_from_bundle() => run_app(),
+        #[cfg(target_os = "macos")]
+        Some(Commands::App) => run_app(),
         None => run_gui(
             None,
             "png".into(),

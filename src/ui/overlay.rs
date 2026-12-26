@@ -9,7 +9,7 @@ use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect as SkRect, Str
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window, WindowAttributes, WindowId, WindowLevel};
 
@@ -1971,8 +1971,8 @@ pub fn run_interactive_capture(
 ) -> Result<InteractiveOutcome, AppError> {
     let started_at = Instant::now();
     let (frozen_monitors, grab_ms, windows_ms) = freeze_all_monitors()?;
-    let event_loop =
-        EventLoop::new().map_err(|e| AppError::capture(format!("无法创建原生事件循环: {e}")))?;
+    let event_loop = platform::event_loop()
+        .map_err(|e| AppError::capture(format!("无法创建原生事件循环: {e}")))?;
 
     let mut app = OverlayApp {
         beautify_enabled: options.beautify,

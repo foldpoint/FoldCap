@@ -41,7 +41,7 @@ Desktop screenshot tooling is fragmented across personal utilities, embedded des
 |---|---|---|---|---|
 | **License** | Proprietary | Mostly **GPLv3** | Internal | **Apache-2.0 (permissive + patent grant)** |
 | **Target Platforms** | Usually single-OS | Flameshot: Win/Mac/Linux; Snow Shot: Win/macOS 15+ | Per-OS glue code | **macOS 12.3+, Windows 7–11 (x64 & x86), Linux** |
-| **Runtime Footprint** | Native app | Qt / WebView runtime | Embedded browser | **Single native binary (2.8 MB on macOS arm64, 0 third-party dylibs)** |
+| **Runtime Footprint** | Native app | Qt / WebView runtime | Embedded browser | **Single native binary (3.0 MB on macOS arm64, 0 third-party dylibs)** |
 | **Sidecar Contract** | Rarely standardized | Limited CLI | Custom per app | **Versioned JSON (`schema_version: 1`) + explicit exit codes (`0/1/2/10/11`)** |
 | **AI MCP Integration** | Rare | Snow Shot supports MCP | None | **Built-in stdio MCP server (no disk writes by default, `--interactive-only` privacy mode)** |
 
@@ -58,6 +58,20 @@ FoldCap is currently at `v0.1.0-alpha.1`. Current platform maturity and boundari
 | **Windows 7 SP1** | **Compat Build** | **`x86_64` & 32-bit `i686`** | Enable `--features win7` (`thunk-rs` with VC-LTL5 + YY-Thunks; `/LARGEADDRESSAWARE` automatically enabled on `i686`). CI verifies SHA-256 checksums for thunk archives and runs `dumpbin /imports` PE static-import audits blocking Win8/10-only and WinRT symbols. Includes Win7 CJK font fallbacks (`msyh.ttf`, `simhei.ttf`). Clean Win7 VM interactive QA is scheduled for `v0.1.0`. |
 | **Linux (X11)** | **Experimental** | `x86_64` | Built and tested in CI; interactive desktop QA pending. Clipboard persistence after process exit relies on a desktop clipboard manager. |
 | **Linux (Wayland)** | **Headless Only** | `x86_64` | Headless capture via PipeWire/Portal. `winit` cannot position or pin global overlay windows on Wayland; native `wlr-layer-shell` overlay support is not yet implemented. |
+
+---
+
+## macOS App
+
+FoldCap.app lives in the menu bar. Press `⌥A` in any app to capture. The hotkey, save folder, image format, default beautify style and launch at login can be changed in the settings window. There is no published installer yet; build one with:
+
+```bash
+./scripts/package-macos.sh   # writes dist/FoldCap-<version>-macos-<arch>.dmg
+```
+
+> **First launch**: the app is ad-hoc signed and not notarized by Apple, so macOS blocks a downloaded copy the first time. Try to open it once, then choose **Open Anyway** in **System Settings → Privacy & Security**. If macOS says the app is damaged and you trust the source, run `xattr -rd com.apple.quarantine /Applications/FoldCap.app`.
+>
+> **After an update**: an ad-hoc signature changes with every build, so macOS may stop honoring the earlier Screen Recording grant. Turn FoldCap off and on again in System Settings.
 
 ---
 
@@ -240,7 +254,7 @@ Mount the exact same binary over stdio in Claude Desktop, Cursor, T3 Code, or cu
 
 | Metric | Measured | Method / Notes |
 |---|---|---|
-| macOS arm64 release size | **2.8 MB** | `ls -lh target/release/foldcap` (`strip=true`, `lto=true`, `opt-level="z"`, rendering code at `3`) |
+| macOS arm64 release size | **3.0 MB** | `ls -lh target/release/foldcap` (`strip=true`, `lto=true`, `opt-level="z"`, rendering code at `3`) |
 | macOS dynamic dependencies | **0 third-party dylibs** | `otool -L` links Apple system frameworks only (Linux links system X11/PipeWire libs) |
 | 3K Retina headless grab + PNG | **~99 ms** | `foldcap capture --json` (`grab ~77 ms` + `encode ~22 ms`) |
 | Overlay frame while dragging (3024×1964) | **~2 ms** move or resize, **~5–6 ms** drawing with 10 annotations | Synthetic frames on Apple M4 Pro, compose plus submit; the 120 Hz budget is 8.3 ms |
@@ -291,7 +305,7 @@ cargo run --example pack_icons
 - [x] **`v0.1.0-alpha.1`** · Core macOS capture & overlay loop (snapping, magnifier, vector/IME annotations, beautify, floating Pin), versioned Sidecar protocol & exit codes, hardened MCP server, Windows 7 `x64`/`i686` compatibility pipeline & CI PE import audit
 - [ ] **`v0.1.0`** · Pure overlay state machine + dirty-region caching, async AX worker thread, unified coordinate space, Windows 10/11 & Win7 `x64`/`x86` physical/VM QA, Windows icon/manifest embedding
 - [ ] **`v0.2.0`** · Windows `IUIAutomation` control snapping, user configuration file, redo, Linux X11 interactive QA, official Rust MCP SDK adoption
-- [ ] **`v0.3.0`** · Background daemon mode with global hotkeys (single-instance + IPC) & scrolling long screenshots
+- [ ] **`v0.3.0`** · Windows tray app and installer, scrolling long screenshots
 - [ ] **`v0.4.0`** · Optional system / offline OCR and lightweight screen recording / GIF export
 
 ---

@@ -41,7 +41,7 @@
 |---|---|---|---|---|
 | **开源协议** | 闭源付费 | 多为 **GPLv3** | 内部私有 | **Apache-2.0（宽松许可 + 专利授权）** |
 | **目标平台** | 多为单平台 | Flameshot: Win/Mac/Linux；Snow Shot: Win/macOS 15+ | 各端割裂维护 | **macOS 12.3+、Windows 7–11（x64/x86）、Linux** |
-| **运行依赖** | 原生 App | Qt / WebView 运行时 | 依赖浏览器内核 | **单二进制（macOS arm64 仅 2.8 MB，0 第三方动态库）** |
+| **运行依赖** | 原生 App | Qt / WebView 运行时 | 依赖浏览器内核 | **单二进制（macOS arm64 仅 3.0 MB，0 第三方动态库）** |
 | **宿主 Sidecar 契约** | 多无统一协议 | 有限 CLI | 需自行封装 | **版本化 JSON（`schema_version: 1`）+ 明确退出码（`0/1/2/10/11`）** |
 | **AI MCP 支持** | 少见 | Snow Shot 已支持 MCP | 无 | **内置 stdio MCP Server（默认禁写盘，支持 `--interactive-only` 隐私模式）** |
 
@@ -58,6 +58,20 @@
 | **Windows 7 SP1** | **兼容构建线** | **64 位 `x86_64` & 32 位 `i686`** | 启用 `--features win7`（基于 `thunk-rs` 链接 VC-LTL5 + YY-Thunks，32 位自动启用 `/LARGEADDRESSAWARE`）；CI 对垫片压缩包执行 SHA-256 校验，并通过 `dumpbin /imports` 审计静态导入表，阻断 Win8/10 专用与 WinRT 符号；内置 Win7 中文字体回退（`msyh.ttf`、`simhei.ttf`）。Win7 虚拟机交互验收排入 `v0.1.0`。 |
 | **Linux (X11)** | **实验性** | `x86_64` | 已纳入 CI 编译与单测，待桌面环境实机验收。X11 进程退出后保留剪贴板内容依赖桌面环境的剪贴板管理器。 |
 | **Linux (Wayland)** | **仅无头抓屏** | `x86_64` | 通过 PipeWire / Portal 抓屏。`winit` 在 Wayland 下无法自由定位或置顶全局遮罩窗，基于 `wlr-layer-shell` 的原生交互遮罩暂未实现。 |
+
+---
+
+## macOS 应用
+
+FoldCap.app 常驻菜单栏，在任何应用中按 `⌥A` 即可截图。快捷键、保存文件夹、图片格式、默认美化和登录时启动都可在设置窗口中修改。目前尚未发布正式安装包，可自行构建：
+
+```bash
+./scripts/package-macos.sh   # 产物：dist/FoldCap-<版本>-macos-<架构>.dmg
+```
+
+> **首次打开**：应用使用 ad-hoc 临时签名，未经 Apple 公证。从别处下载的安装包首次打开会被系统拦截，请先尝试打开一次，再到「系统设置 → 隐私与安全性」点「仍要打开」。如果提示「已损坏」，确认来源可信后执行 `xattr -rd com.apple.quarantine /Applications/FoldCap.app`。
+>
+> **更新后重新授权**：临时签名随每次构建变化，更新后系统可能不再认可之前的录屏授权，需在系统设置中把 FoldCap 的开关关闭再打开。
 
 ---
 
@@ -240,7 +254,7 @@ out, err := cmd.Output()
 
 | 指标 | 实测值 | 测试方式与说明 |
 |---|---|---|
-| macOS arm64 Release 体积 | **2.8 MB** | `ls -lh target/release/foldcap`（`strip=true`、`lto=true`、`opt-level="z"`，绘制相关代码为 `3`） |
+| macOS arm64 Release 体积 | **3.0 MB** | `ls -lh target/release/foldcap`（`strip=true`、`lto=true`、`opt-level="z"`，绘制相关代码为 `3`） |
 | macOS 动态库依赖 | **0 第三方 dylib** | `otool -L` 仅依赖系统框架（Linux 需系统 X11/PipeWire 库） |
 | 3K Retina 无头抓取 + PNG | **~99 ms** | `foldcap capture --json`（`grab ~77 ms` + `encode ~22 ms`） |
 | 拖拽时的遮罩单帧耗时（3024×1964） | 移动或拉伸选区 **~2 ms**，已有 10 个标注时绘制 **~5–6 ms** | Apple M4 Pro 上的合成画面实测，含绘制与提交；120 Hz 的预算为 8.3 ms |
@@ -291,7 +305,7 @@ cargo run --example pack_icons
 - [x] **`v0.1.0-alpha.1`** · macOS 核心原型闭环（抓屏、交互遮罩、矢量与中文 IME 标注、圆角美化、悬浮钉图）、版本化 Sidecar 协议与退出码、安全加固 MCP Server、Windows 7 `x64`/`i686` 兼容构建线与 CI PE 静态导入审计
 - [ ] **`v0.1.0`** · 拆分 `overlay.rs` 纯状态机与脏区重绘、异步 AX 控件查询、统一跨屏坐标系、Windows 10/11 & Win7 32/64 位实机/VM 交互验收与图标/清单嵌入
 - [ ] **`v0.2.0`** · Windows `IUIAutomation` 控件吸边、用户配置文件、重做、Linux X11 实机验收、MCP 接入官方 Rust SDK
-- [ ] **`v0.3.0`** · 全局快捷键后台常驻模式（单实例 + IPC）与滚动长截图
+- [ ] **`v0.3.0`** · Windows 托盘常驻与安装包、滚动长截图
 - [ ] **`v0.4.0`** · 可选系统 OCR / 离线 OCR 与轻量化录屏 / GIF 导出
 
 ---

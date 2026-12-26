@@ -4,3 +4,4 @@
 /*.webp
 !assets/**
 .DS_Store
+/dist

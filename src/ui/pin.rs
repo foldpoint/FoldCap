@@ -9,7 +9,7 @@ use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window, WindowAttributes, WindowId, WindowLevel};
 
@@ -292,8 +292,8 @@ impl ApplicationHandler for PinApp {
 
 /// 启动原生悬浮钉图窗口（支持任意处拖拽移动、滚轮/+/-缩放、0重置、Cmd/Ctrl+C 复制、双击/右键/Esc 关闭）。
 pub fn run_pin_image(source: RgbaImage, initial_pos: Option<(i32, i32)>) -> Result<(), AppError> {
-    let event_loop =
-        EventLoop::new().map_err(|e| AppError::capture(format!("无法创建钉图事件循环: {e}")))?;
+    let event_loop = platform::event_loop()
+        .map_err(|e| AppError::capture(format!("无法创建钉图事件循环: {e}")))?;
     let (init_w, init_h) =
         compute_proportional_fit_size(source.width(), source.height(), 1.0, 1200.0, 800.0);
     let mut app = PinApp {

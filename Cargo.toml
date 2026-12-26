@@ -38,6 +38,11 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["objc2-quartz-core", "NSView", "NSWindow", "NSApplication", "NSRunningApplication", "NSScreen", "NSCursor"] }
 objc2-core-foundation = { version = "0.3", features = ["CFArray", "CFDictionary", "CFNumber", "CFString", "CFCGTypes"] }
 objc2-core-graphics = { version = "0.3", features = ["CGColorSpace", "CGGeometry", "CGWindow"] }
+global-hotkey = "0.11"
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2-foundation = "0.3"
+objc2-service-management = { version = "0.3", features = ["SMAppService"] }
 objc2-io-surface = "0.3"
 objc2-quartz-core = { version = "0.3", features = ["CALayer", "CATransaction"] }
 
