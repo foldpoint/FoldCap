@@ -82,11 +82,15 @@ foldcap pin --file ./screenshot.png --x=-1200 --y=120
 | **`Tab`** (before selection) | Toggle between **control-level snap (macOS AXUIElement)** and **window-level snap** |
 | **`C`** (before selection) | Pixel magnifier color picker — copies `#RRGGBB` under the cursor and exits |
 | **`1` – `6` / `T` (`7`)** | Rectangle / Ellipse / Arrow / Freehand brush / Mosaic / Auto-incrementing step badge `①②③` / **Multiline text (IME enabled only while editing, `Cmd/Ctrl+V` paste)** |
-| **`R` / `[` `]`** | Cycle annotation color / adjust stroke width |
+| **`V`** | Select & move: drag an annotation to move it, or an empty area to move the selection |
+| **Drag border / handles** | Move or resize the selection with any tool active; annotations stay on the content they mark |
+| **`R` / `[` `]`** | Cycle color / adjust size of the selected annotation, or of the next one if none is selected |
+| **Double-click text / `Delete`** | Edit text again / delete the selected annotation |
 | **`P` / `Shift+P`** | Toggle **rounded gradient & multi-layer shadow beautify** / cycle `Ocean · Sunset · Aurora · Slate` presets |
 | **`F`** | Confirm and **Pin** the capture in place as a detached floating window (non-blocking for host pipes) |
-| **`Z` / `Cmd+Z` / Right-click** | Undo last annotation (right-click with no annotations resets selection or cancels) |
-| **`Enter` / Double-click / `Esc`** | Confirm & output (`exit 0`) / Cancel (`exit 10`) |
+| **`Z` / `Cmd+Z` / Right-click** | Undo the last add, edit, move or delete (right-click with nothing to undo resets the selection or cancels) |
+| **`Enter` / Double-click selection** | Confirm & output (`exit 0`) |
+| **`Esc`** | While annotating, return to moving the selection; press again to cancel (`exit 10`) |
 
 ---
 
@@ -286,7 +290,7 @@ cargo run --example pack_icons
 
 - [x] **`v0.1.0-alpha.1`** · Core macOS capture & overlay loop (snapping, magnifier, vector/IME annotations, beautify, floating Pin), versioned Sidecar protocol & exit codes, hardened MCP server, Windows 7 `x64`/`i686` compatibility pipeline & CI PE import audit
 - [ ] **`v0.1.0`** · Pure overlay state machine + dirty-region caching, async AX worker thread, unified coordinate space, Windows 10/11 & Win7 `x64`/`x86` physical/VM QA, Windows icon/manifest embedding
-- [ ] **`v0.2.0`** · Windows `IUIAutomation` control snapping, user configuration file, editable annotations & redo, Linux X11 interactive QA, official Rust MCP SDK adoption
+- [ ] **`v0.2.0`** · Windows `IUIAutomation` control snapping, user configuration file, redo, Linux X11 interactive QA, official Rust MCP SDK adoption
 - [ ] **`v0.3.0`** · Background daemon mode with global hotkeys (single-instance + IPC) & scrolling long screenshots
 - [ ] **`v0.4.0`** · Optional system / offline OCR and lightweight screen recording / GIF export
 

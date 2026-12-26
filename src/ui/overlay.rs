@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use image::RgbaImage;
-use tiny_skia::{Color, FillRule, Paint, Pixmap, Rect as SkRect, Stroke, Transform};
+use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect as SkRect, Stroke, Transform};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, WindowEvent};
@@ -14,9 +14,10 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window, WindowAttributes, WindowId, WindowLevel};
 
 use crate::core::annotate::{
-    Annotation, AnnotationStack, RgbaColor, ToolKind, apply_mosaic_xrgb,
-    draw_multiline_text_annotation, draw_vector_annotations, measure_multiline_text,
-    render_annotations_onto_image,
+    Annotation, AnnotationStack, RgbaColor, SIZE_DEFAULT, SIZE_MAX, SIZE_MIN, ToolKind,
+    apply_mosaic_xrgb, draw_multiline_text_annotation, draw_vector_annotations,
+    measure_multiline_text, mosaic_block_size, render_annotations_onto_image, step_badge_radius,
+    text_font_size,
 };
 use crate::core::beautify::{BeautifyPreset, rounded_rect_path};
 use crate::core::capture::{
@@ -29,10 +30,9 @@ use crate::core::geometry::{
 };
 use crate::core::text::{draw_text, measure_text};
 use crate::platform;
+use crate::ui::editing::{EditContext, PressTarget};
 use crate::ui::surface::WindowSurface;
-use crate::ui::toolbar::{
-    STROKE_MAX, STROKE_MIN, ToolbarAction, ToolbarCache, ToolbarLayout, ToolbarState,
-};
+use crate::ui::toolbar::{ToolbarAction, ToolbarCache, ToolbarLayout, ToolbarState};
 
 #[derive(Debug, Clone)]
 pub struct InteractiveOptions {
@@ -94,6 +94,8 @@ struct TextEditState {
     text: String,
     preedit: String,
     font_size: f32,
+    /// 正在重新编辑的已有文字标注
+    replaces: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -129,6 +131,17 @@ enum DragMode {
     StrokeWidth {
         window_id: WindowId,
         toolbar: ToolbarLayout,
+        /// 本次拖动是否已为选中标注记过撤销点
+        checkpointed: bool,
+    },
+    /// 拖动标注整体，或拖动它的某个控制点
+    EditAnnotation {
+        window_id: WindowId,
+        index: usize,
+        handle: Option<usize>,
+        last: Point,
+        /// 移动超过阈值才算拖动，避免单击选中时抖动
+        moved: bool,
     },
 }
 
@@ -140,7 +153,8 @@ impl DragMode {
             | Self::ResizeSelection { window_id, .. }
             | Self::DrawShape { window_id, .. }
             | Self::DrawBrush { window_id, .. }
-            | Self::StrokeWidth { window_id, .. } => *window_id,
+            | Self::StrokeWidth { window_id, .. }
+            | Self::EditAnnotation { window_id, .. } => *window_id,
         }
     }
 }
@@ -263,10 +277,13 @@ struct OverlayApp {
 
     tool: ToolKind,
     color_idx: usize,
-    stroke_width: f32,
+    /// 线条、文字、序号、马赛克各自的大小档位，互不影响
+    sizes: [f32; 4],
     beautify_enabled: bool,
     beautify_preset: BeautifyPreset,
     annotations: AnnotationStack,
+    /// 选中的标注：调颜色和粗细、拖动、删除都作用于它
+    selected: Option<usize>,
     text_edit: Option<TextEditState>,
     drag: Option<DragMode>,
     modifiers: ModifiersState,
@@ -307,22 +324,173 @@ impl OverlayApp {
     }
 
     fn commit_text_edit(&mut self) {
-        if let Some(mut edit) = self.text_edit.take() {
-            if !edit.preedit.is_empty() {
-                edit.text.push_str(&edit.preedit);
+        let Some(mut edit) = self.text_edit.take() else {
+            return;
+        };
+        edit.text.push_str(&edit.preedit);
+        let new = (!edit.text.trim().is_empty()).then(|| Annotation::Text {
+            x: edit.x,
+            y: edit.y,
+            text: edit.text,
+            color: self.active_color(),
+            font_size: edit.font_size,
+        });
+        self.selected = match (edit.replaces, new) {
+            (Some(idx), Some(new)) => {
+                self.annotations.checkpoint();
+                self.annotations.items[idx] = new;
+                Some(idx)
             }
-            if !edit.text.trim().is_empty() {
-                self.annotations.push(Annotation::Text {
-                    x: edit.x,
-                    y: edit.y,
-                    text: edit.text,
-                    color: self.active_color(),
-                    font_size: edit.font_size,
-                });
+            (Some(idx), None) => {
+                self.annotations.remove(idx);
+                None
             }
-            // 退出文字输入态后立即关闭 IME，避免中文输入法吃掉后续单键快捷键。
-            self.set_owner_ime_allowed(false);
+            (None, Some(new)) => Some(self.annotations.push(new)),
+            (None, None) => None,
+        };
+        // 退出文字输入态后立即关闭 IME，避免中文输入法吃掉后续单键快捷键。
+        self.set_owner_ime_allowed(false);
+    }
+
+    fn begin_text_edit(&mut self, window_id: WindowId, edit: TextEditState) {
+        self.selected = None;
+        self.text_edit = Some(edit);
+        self.set_owner_ime_allowed(true);
+        self.sync_ime_cursor(window_id);
+    }
+
+    /// 重新编辑已有文字标注；不是文字则不处理。
+    fn reopen_text(&mut self, window_id: WindowId, idx: usize) -> bool {
+        let Some(Annotation::Text {
+            x,
+            y,
+            text,
+            font_size,
+            ..
+        }) = self.annotations.items.get(idx)
+        else {
+            return false;
+        };
+        let edit = TextEditState {
+            x: *x,
+            y: *y,
+            text: text.clone(),
+            preedit: String::new(),
+            font_size: *font_size,
+            replaces: Some(idx),
+        };
+        self.select_annotation(idx);
+        self.begin_text_edit(window_id, edit);
+        true
+    }
+
+    /// 颜色与粗细当前作用的对象：选中的标注 > 正在输入的文字 > 当前工具。
+    fn active_kind(&self) -> ToolKind {
+        self.selected
+            .and_then(|i| self.annotations.items.get(i))
+            .map(Annotation::tool)
+            .or(self.text_edit.as_ref().map(|_| ToolKind::Text))
+            .unwrap_or(self.tool)
+    }
+
+    fn size_slot(kind: ToolKind) -> usize {
+        match kind {
+            ToolKind::Text => 1,
+            ToolKind::StepBadge => 2,
+            ToolKind::Mosaic => 3,
+            _ => 0,
         }
+    }
+
+    fn size_for(&self, kind: ToolKind) -> f32 {
+        self.sizes[Self::size_slot(kind)]
+    }
+
+    /// 选中标注，并让功能条显示它的颜色和粗细。
+    fn select_annotation(&mut self, idx: usize) {
+        let scale = self.owner_scale();
+        let Some(a) = self.annotations.items.get(idx) else {
+            return;
+        };
+        self.sizes[Self::size_slot(a.tool())] = a.size_level(scale);
+        if let Some(color) = a.color()
+            && let Some(i) = PALETTE.iter().position(|c| *c == color)
+        {
+            self.color_idx = i;
+        }
+        self.selected = Some(idx);
+    }
+
+    fn set_color(&mut self, idx: usize) {
+        self.color_idx = idx % PALETTE.len();
+        let color = self.active_color();
+        if let Some(i) = self.selected
+            && self.annotations.items[i]
+                .color()
+                .is_some_and(|c| c != color)
+        {
+            self.annotations.checkpoint();
+            self.annotations.items[i].set_color(color);
+        }
+        self.request_redraw_all();
+    }
+
+    /// 返回是否改动了选中的标注；`checkpoint` 为假时并入上一个撤销步骤。
+    fn set_size(&mut self, level: f32, checkpoint: bool) -> bool {
+        let level = level.clamp(SIZE_MIN, SIZE_MAX);
+        let scale = self.owner_scale();
+        let slot = Self::size_slot(self.active_kind());
+        if self.sizes[slot] == level {
+            return false;
+        }
+        self.sizes[slot] = level;
+        if let Some(edit) = self.text_edit.as_mut() {
+            edit.font_size = text_font_size(level, scale);
+        }
+        let Some(i) = self.selected else {
+            return false;
+        };
+        if checkpoint {
+            self.annotations.checkpoint();
+        }
+        self.annotations.items[i].set_size_level(level, scale);
+        true
+    }
+
+    fn delete_selected(&mut self) {
+        if let Some(idx) = self.selected.take() {
+            self.drag = None;
+            self.annotations.remove(idx);
+            self.request_redraw_all();
+        }
+    }
+
+    fn undo(&mut self) {
+        self.commit_text_edit();
+        self.selected = None;
+        self.drag = None;
+        self.annotations.undo();
+        self.request_redraw_all();
+    }
+
+    /// 移动或缩放选区，已有标注留在原来的画面内容上。
+    fn set_frame(&mut self, new: Rect) {
+        if let Some(old) = self.selection {
+            self.annotations
+                .translate_all((old.x - new.x) as f32, (old.y - new.y) as f32);
+        }
+        self.selection = Some(new);
+    }
+
+    fn press_target(&self, pt: Point) -> Option<PressTarget> {
+        let ctx = EditContext {
+            frame: self.selection?,
+            scale: self.owner_scale(),
+            tool: self.tool,
+            annotations: &self.annotations.items,
+            selected: self.selected,
+        };
+        Some(ctx.target_at(pt))
     }
 
     fn sync_ime_cursor(&self, window_id: WindowId) {
@@ -362,9 +530,9 @@ impl OverlayApp {
             tool: self.tool,
             palette: &PALETTE,
             color_idx: self.color_idx,
-            stroke_width: self.stroke_width,
+            stroke_width: self.size_for(self.active_kind()),
             beautify: self.beautify_enabled.then_some(self.beautify_preset),
-            can_undo: !self.annotations.is_empty(),
+            can_undo: self.annotations.can_undo(),
         }
     }
 
@@ -394,7 +562,7 @@ impl OverlayApp {
                         x1: *x1,
                         y1: *y1,
                         color: self.active_color(),
-                        stroke_width: self.stroke_width,
+                        stroke_width: self.size_for(ToolKind::Brush),
                     }),
                     ToolKind::Ellipse => Some(Annotation::Ellipse {
                         x0: *x0,
@@ -402,7 +570,7 @@ impl OverlayApp {
                         x1: *x1,
                         y1: *y1,
                         color: self.active_color(),
-                        stroke_width: self.stroke_width,
+                        stroke_width: self.size_for(ToolKind::Brush),
                     }),
                     ToolKind::Arrow => Some(Annotation::Arrow {
                         x0: *x0,
@@ -410,14 +578,14 @@ impl OverlayApp {
                         x1: *x1,
                         y1: *y1,
                         color: self.active_color(),
-                        stroke_width: self.stroke_width,
+                        stroke_width: self.size_for(ToolKind::Brush),
                     }),
                     ToolKind::Mosaic => Some(Annotation::Mosaic {
                         x0: *x0,
                         y0: *y0,
                         x1: *x1,
                         y1: *y1,
-                        block_size: AnnotationStack::mosaic_block_size_for_scale(scale),
+                        block_size: mosaic_block_size(self.size_for(ToolKind::Mosaic), scale),
                     }),
                     _ => None,
                 }
@@ -426,7 +594,7 @@ impl OverlayApp {
                 Some(Annotation::Brush {
                     points: points.clone(),
                     color: self.active_color(),
-                    stroke_width: self.stroke_width,
+                    stroke_width: self.size_for(ToolKind::Brush),
                 })
             }
             _ => None,
@@ -435,7 +603,16 @@ impl OverlayApp {
 
     /// 预览与导出共用同一份有效标注快照，确保按住拖拽马赛克/图形时按 Enter/F 不会漏掉正在预览的内容。
     fn effective_annotations(&self, scale: f32) -> Vec<Annotation> {
-        let mut list = self.annotations.items.clone();
+        // 重新编辑中的文字由输入框代为显示
+        let editing = self.text_edit.as_ref().and_then(|e| e.replaces);
+        let mut list: Vec<Annotation> = self
+            .annotations
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| Some(*i) != editing)
+            .map(|(_, a)| a.clone())
+            .collect();
         if let Some(draft) = self.draft_annotation(scale) {
             list.push(draft);
         }
@@ -652,6 +829,16 @@ impl OverlayApp {
         let hovered_btn = self.hovered_toolbar_btn;
         let hint_text = self.options.hint.clone();
         let text_edit_snapshot = self.text_edit.clone();
+        let tool = self.tool;
+        // 正在画下一笔时不显示上一个标注的选中框
+        let drawing = matches!(
+            self.drag,
+            Some(DragMode::DrawShape { .. } | DragMode::DrawBrush { .. })
+        );
+        let selected_annotation = self
+            .selected
+            .filter(|_| !drawing)
+            .and_then(|i| self.annotations.items.get(i).cloned());
         let owner_scale = self.owner_scale();
         let all_annotations = self.effective_annotations(owner_scale);
         let is_dragging_selection = matches!(
@@ -802,6 +989,12 @@ impl OverlayApp {
                 }
             }
 
+            if active_owner == Some(window_id)
+                && let Some(a) = &selected_annotation
+            {
+                draw_annotation_outline(&mut buffer, w, h, clamped, a, pane.scale);
+            }
+
             // 5. 选区顶部尺寸/应用/控件胶囊标签
             let label = if active_owner == Some(window_id) {
                 let img_r = map_rect_to_image(
@@ -857,9 +1050,13 @@ impl OverlayApp {
         if cursor_win == Some(window_id) || (cursor_win.is_none() && pane.frozen.info.is_primary) {
             let banner = if text_edit_snapshot.is_some() {
                 "文字标注中（支持中文输入法 / Cmd+V 粘贴）· Enter 完成 · Shift+Enter 换行 · Esc 结束"
+            } else if selected_annotation.is_some() {
+                "已选中标注 · 拖动可移动 · 可改颜色和粗细 · Delete 删除 · Esc 返回移动选区"
+            } else if active_owner == Some(window_id) && tool != ToolKind::Select {
+                "拖动绘制 · 拖边框移动选区 · 拖控制点缩放 · V 或 Esc 返回移动选区"
             } else {
                 hint_text.as_deref().unwrap_or(
-                    "单击吸边 · Tab 切控件/窗口 · C 取色 · 1-6/T 标注 · P 美化 · F 钉图 · Enter 确认",
+                    "单击吸边 · Tab 切控件/窗口 · C 取色 · 1-7 标注 · V 移动 · P 美化 · F 钉图 · Enter 确认",
                 )
             };
             let font_px = 13.0 * pane.scale;
@@ -1097,14 +1294,16 @@ impl ApplicationHandler for OverlayApp {
                 self.cursor_pos = pt;
                 let prev_owner = self.owner;
 
-                if let Some(drag) = self.drag.as_mut() {
+                if let Some(mut drag) = self.drag.take() {
                     if let Some(pane) = self.panes.get(&window_id) {
                         let (sw, sh) = (pane.surf_w, pane.surf_h);
-                        match drag {
+                        let slop = (3.0 * pane.scale) as i32;
+                        match &mut drag {
                             DragMode::NewSelection { start, moved, .. } => {
                                 if (pt.x - start.x).abs() > 4 || (pt.y - start.y).abs() > 4 {
                                     if !*moved {
                                         self.annotations.clear();
+                                        self.selected = None;
                                         self.tool = ToolKind::Select;
                                     }
                                     *moved = true;
@@ -1126,8 +1325,12 @@ impl ApplicationHandler for OverlayApp {
                                     .clamp(0, (sw as i32 - start_rect.width as i32).max(0));
                                 let ny = (start_rect.y + dy)
                                     .clamp(0, (sh as i32 - start_rect.height as i32).max(0));
-                                self.selection =
-                                    Some(Rect::new(nx, ny, start_rect.width, start_rect.height));
+                                self.set_frame(Rect::new(
+                                    nx,
+                                    ny,
+                                    start_rect.width,
+                                    start_rect.height,
+                                ));
                             }
                             DragMode::ResizeSelection {
                                 handle,
@@ -1137,11 +1340,44 @@ impl ApplicationHandler for OverlayApp {
                             } => {
                                 let dx = pt.x - start_cursor.x;
                                 let dy = pt.y - start_cursor.y;
-                                self.selection =
-                                    Some(handle.apply_drag(*start_rect, dx, dy, sw, sh));
+                                self.set_frame(handle.apply_drag(*start_rect, dx, dy, sw, sh));
                             }
-                            DragMode::StrokeWidth { toolbar, .. } => {
-                                self.stroke_width = toolbar.stroke_at(pt.x);
+                            DragMode::StrokeWidth {
+                                toolbar,
+                                checkpointed,
+                                ..
+                            } => {
+                                *checkpointed |=
+                                    self.set_size(toolbar.stroke_at(pt.x), !*checkpointed);
+                            }
+                            DragMode::EditAnnotation {
+                                index,
+                                handle,
+                                last,
+                                moved,
+                                ..
+                            } => {
+                                let (dx, dy) = (pt.x - last.x, pt.y - last.y);
+                                if !*moved && (dx.abs() > slop || dy.abs() > slop) {
+                                    self.annotations.checkpoint();
+                                    *moved = true;
+                                }
+                                if *moved
+                                    && let Some(sel) = self.selection
+                                    && let Some(a) = self.annotations.items.get_mut(*index)
+                                {
+                                    match handle {
+                                        Some(h) => a.move_handle(
+                                            *h,
+                                            (
+                                                (pt.x - sel.x).clamp(0, sel.width as i32) as f32,
+                                                (pt.y - sel.y).clamp(0, sel.height as i32) as f32,
+                                            ),
+                                        ),
+                                        None => a.translate(dx as f32, dy as f32),
+                                    }
+                                    *last = pt;
+                                }
                             }
                             DragMode::DrawShape { current, .. } => {
                                 if let Some(sel) = self.selection {
@@ -1168,6 +1404,7 @@ impl ApplicationHandler for OverlayApp {
                             }
                         }
                     }
+                    self.drag = Some(drag);
                     self.redraw_after_move(window_id, entered || self.owner != prev_owner);
                     return;
                 }
@@ -1188,22 +1425,22 @@ impl ApplicationHandler for OverlayApp {
                         CursorIcon::Pointer
                     } else if toolbar.covers(pt.x, pt.y) {
                         CursorIcon::Default
-                    } else if self.tool == ToolKind::Text && sel.contains(pt.x, pt.y) {
-                        CursorIcon::Text
-                    } else if self.tool != ToolKind::Select && sel.contains(pt.x, pt.y) {
-                        CursorIcon::Crosshair
-                    } else if self.annotations.is_empty() {
-                        if let Some(h) =
-                            ResizeHandle::hit_test(sel, pt.x, pt.y, (8.0 * pane.scale) as i32)
-                        {
-                            handle_cursor(h)
-                        } else if sel.contains(pt.x, pt.y) {
-                            CursorIcon::Move
-                        } else {
-                            CursorIcon::Crosshair
-                        }
                     } else {
-                        CursorIcon::Default
+                        match self.press_target(pt) {
+                            Some(PressTarget::AnnotationHandle(..)) => CursorIcon::Pointer,
+                            Some(PressTarget::Annotation(_) | PressTarget::MoveFrame) => {
+                                CursorIcon::Move
+                            }
+                            Some(PressTarget::FrameHandle(h)) => handle_cursor(h),
+                            Some(PressTarget::Draw) if self.tool == ToolKind::Text => {
+                                CursorIcon::Text
+                            }
+                            Some(PressTarget::Draw) => CursorIcon::Crosshair,
+                            Some(PressTarget::Outside) if self.annotations.is_empty() => {
+                                CursorIcon::Crosshair
+                            }
+                            _ => CursorIcon::Default,
+                        }
                     };
                     pane.window.set_cursor(cursor);
                     if prev != self.hovered_toolbar_btn {
@@ -1217,12 +1454,13 @@ impl ApplicationHandler for OverlayApp {
                     if self.text_edit.is_some() {
                         self.commit_text_edit();
                         self.request_redraw_all();
-                    } else if !self.annotations.is_empty() {
-                        self.annotations.undo();
-                        self.request_redraw_all();
+                    } else if self.annotations.can_undo() {
+                        self.undo();
                     } else if self.selection.is_some() {
                         self.owner = None;
                         self.selection = None;
+                        self.annotations.clear();
+                        self.selected = None;
                         self.tool = ToolKind::Select;
                         self.drag = None;
                         self.request_redraw_all();
@@ -1246,8 +1484,12 @@ impl ApplicationHandler for OverlayApp {
                             let toolbar = ToolbarLayout::new(&self.toolbar_state(pane, sel));
                             if let Some(idx) = toolbar.item_at(pt.x, pt.y) {
                                 if toolbar.items[idx].action == ToolbarAction::DragStroke {
-                                    self.stroke_width = toolbar.stroke_at(pt.x);
-                                    self.drag = Some(DragMode::StrokeWidth { window_id, toolbar });
+                                    let checkpointed = self.set_size(toolbar.stroke_at(pt.x), true);
+                                    self.drag = Some(DragMode::StrokeWidth {
+                                        window_id,
+                                        toolbar,
+                                        checkpointed,
+                                    });
                                     self.request_redraw_all();
                                     return;
                                 }
@@ -1275,122 +1517,113 @@ impl ApplicationHandler for OverlayApp {
                                 .unwrap_or(false);
                             self.last_click = Some((now, pt, window_id));
 
-                            if is_double
-                                && self.tool == ToolKind::Select
-                                && self.text_edit.is_none()
-                                && sel.contains(pt.x, pt.y)
-                            {
-                                self.finish_capture(event_loop, false);
-                                return;
-                            }
-
-                            let scale = self.panes.get(&window_id).map(|p| p.scale).unwrap_or(1.0);
-                            let hit_r = (8.0 * scale) as i32;
-
-                            if self.tool == ToolKind::Text && sel.contains(pt.x, pt.y) {
-                                self.commit_text_edit();
-                                let rel_x = (pt.x - sel.x).max(4) as f32;
-                                let rel_y = (pt.y - sel.y).max(4) as f32;
-                                self.text_edit = Some(TextEditState {
-                                    x: rel_x,
-                                    y: rel_y,
-                                    text: String::new(),
-                                    preedit: String::new(),
-                                    font_size: 18.0 * scale,
-                                });
-                                self.set_owner_ime_allowed(true);
-                                self.sync_ime_cursor(window_id);
-                                self.request_redraw_all();
-                                return;
-                            }
-
+                            // 点到输入框外先结束输入，文字保持选中，可接着调整
                             if self.text_edit.is_some() {
                                 self.commit_text_edit();
                                 self.request_redraw_all();
                                 return;
                             }
 
-                            if self.tool != ToolKind::Select && sel.contains(pt.x, pt.y) {
-                                let rel = ((pt.x - sel.x) as f32, (pt.y - sel.y) as f32);
-                                if self.tool == ToolKind::StepBadge {
-                                    let num = self.annotations.next_step_number();
-                                    self.annotations.push(Annotation::StepBadge {
-                                        cx: rel.0,
-                                        cy: rel.1,
-                                        number: num,
-                                        color: self.active_color(),
-                                        radius: 13.0 * scale,
-                                    });
-                                    self.request_redraw_all();
-                                } else if self.tool == ToolKind::Brush {
-                                    self.drag = Some(DragMode::DrawBrush {
-                                        window_id,
-                                        points: vec![rel],
-                                    });
-                                } else {
-                                    self.drag = Some(DragMode::DrawShape {
-                                        window_id,
-                                        tool: self.tool,
-                                        start: rel,
-                                        current: rel,
-                                    });
+                            let scale = self.owner_scale();
+                            let rel = ((pt.x - sel.x) as f32, (pt.y - sel.y) as f32);
+                            let edit_drag = |index, handle, moved| {
+                                Some(DragMode::EditAnnotation {
+                                    window_id,
+                                    index,
+                                    handle,
+                                    last: pt,
+                                    moved,
+                                })
+                            };
+                            match self.press_target(pt).unwrap_or(PressTarget::Outside) {
+                                PressTarget::AnnotationHandle(idx, handle) => {
+                                    self.drag = edit_drag(idx, Some(handle), false);
                                 }
-                                return;
-                            }
-
-                            if self.annotations.is_empty() {
-                                if let Some(handle) = ResizeHandle::hit_test(sel, pt.x, pt.y, hit_r)
-                                {
+                                PressTarget::Annotation(idx) => {
+                                    if !(is_double && self.reopen_text(window_id, idx)) {
+                                        self.select_annotation(idx);
+                                        self.drag = edit_drag(idx, None, false);
+                                    }
+                                }
+                                PressTarget::FrameHandle(handle) => {
                                     self.drag = Some(DragMode::ResizeSelection {
                                         window_id,
                                         handle,
                                         start_cursor: pt,
                                         start_rect: sel,
                                     });
-                                    return;
                                 }
-                                if sel.contains(pt.x, pt.y) {
+                                PressTarget::MoveFrame => {
+                                    if is_double && self.tool == ToolKind::Select {
+                                        self.finish_capture(event_loop, false);
+                                        return;
+                                    }
+                                    self.selected = None;
                                     self.drag = Some(DragMode::MoveSelection {
                                         window_id,
                                         start_cursor: pt,
                                         start_rect: sel,
                                     });
-                                    return;
                                 }
-                            } else {
-                                // 已有标注时单击选区内外不再误清标注（双击选区仍直接确认，右键撤销）。
-                                return;
+                                PressTarget::Draw => match self.tool {
+                                    ToolKind::Text => {
+                                        let size = self.size_for(ToolKind::Text);
+                                        self.begin_text_edit(
+                                            window_id,
+                                            TextEditState {
+                                                x: rel.0.max(4.0),
+                                                y: rel.1.max(4.0),
+                                                text: String::new(),
+                                                preedit: String::new(),
+                                                font_size: text_font_size(size, scale),
+                                                replaces: None,
+                                            },
+                                        );
+                                    }
+                                    ToolKind::StepBadge => {
+                                        let size = self.size_for(ToolKind::StepBadge);
+                                        let idx = self.annotations.push(Annotation::StepBadge {
+                                            cx: rel.0,
+                                            cy: rel.1,
+                                            number: self.annotations.next_step_number(),
+                                            color: self.active_color(),
+                                            radius: step_badge_radius(size, scale),
+                                        });
+                                        self.selected = Some(idx);
+                                        // 按住不放可直接拖到位，与落点同属一个撤销步骤
+                                        self.drag = edit_drag(idx, None, true);
+                                    }
+                                    ToolKind::Brush => {
+                                        self.drag = Some(DragMode::DrawBrush {
+                                            window_id,
+                                            points: vec![rel],
+                                        });
+                                    }
+                                    tool => {
+                                        self.drag = Some(DragMode::DrawShape {
+                                            window_id,
+                                            tool,
+                                            start: rel,
+                                            current: rel,
+                                        });
+                                    }
+                                },
+                                PressTarget::Outside if self.annotations.is_empty() => {
+                                    self.start_new_selection(window_id, pt);
+                                }
+                                // 已有标注时不允许在外面重新框选，以免误清
+                                PressTarget::Outside => self.selected = None,
                             }
-                        }
-
-                        // C. 新选区（仅在当前无标注时允许直接新框选；优先控件吸边，其次整窗吸边）
-                        if !self.annotations.is_empty() {
+                            self.request_redraw_all();
                             return;
                         }
-                        let snap_fallback = if self.owner.is_none() {
-                            self.hovered_control
-                                .as_ref()
-                                .filter(|(wid, r, _)| *wid == window_id && r.contains(pt.x, pt.y))
-                                .map(|(_, r, _)| *r)
-                                .or_else(|| {
-                                    self.hovered_window
-                                        .as_ref()
-                                        .filter(|(wid, sw)| {
-                                            *wid == window_id && sw.rect.contains(pt.x, pt.y)
-                                        })
-                                        .map(|(_, sw)| sw.rect)
-                                })
-                        } else {
-                            None
-                        };
+
+                        // C. 新选区
                         self.commit_text_edit();
-                        self.drag = Some(DragMode::NewSelection {
-                            window_id,
-                            start: pt,
-                            moved: false,
-                            snap_fallback,
-                        });
-                        self.request_redraw_all();
+                        if self.annotations.is_empty() {
+                            self.start_new_selection(window_id, pt);
+                            self.request_redraw_all();
+                        }
                     }
                     ElementState::Released => {
                         if self
@@ -1428,16 +1661,15 @@ impl ApplicationHandler for OverlayApp {
                                 if (x1 - x0).hypot(y1 - y0) >= 4.0
                                     && let Some(a) = draft_before_drop
                                 {
-                                    self.annotations.push(a);
+                                    self.selected = Some(self.annotations.push(a));
+                                } else {
+                                    self.click_select(self.cursor_pos);
                                 }
                             }
-                            DragMode::DrawBrush { points, .. } if points.len() >= 2 => {
-                                self.annotations.push(Annotation::Brush {
-                                    points,
-                                    color: self.active_color(),
-                                    stroke_width: self.stroke_width,
-                                });
-                            }
+                            DragMode::DrawBrush { .. } => match draft_before_drop {
+                                Some(a) => self.selected = Some(self.annotations.push(a)),
+                                None => self.click_select(self.cursor_pos),
+                            },
                             _ => {}
                         }
                         self.request_redraw_all();
@@ -1507,6 +1739,16 @@ impl ApplicationHandler for OverlayApp {
                 }
 
                 match event.logical_key {
+                    // 正在标注时先退回移动选区的状态，再按一次才取消截图
+                    Key::Named(NamedKey::Escape)
+                        if self.selected.is_some() || self.tool != ToolKind::Select =>
+                    {
+                        self.selected = None;
+                        self.tool = ToolKind::Select;
+                        self.drag = None;
+                        self.request_redraw_all();
+                    }
+                    Key::Named(NamedKey::Delete | NamedKey::Backspace) => self.delete_selected(),
                     Key::Named(NamedKey::Escape) => {
                         self.outcome = Some(InteractiveOutcome::Cancelled);
                         event_loop.exit();
@@ -1556,6 +1798,11 @@ impl ApplicationHandler for OverlayApp {
                                     event_loop.exit();
                                 }
                             }
+                            "v" => {
+                                self.commit_text_edit();
+                                self.tool = ToolKind::Select;
+                                self.request_redraw_all();
+                            }
                             "1" => self.toggle_tool(ToolKind::Rect),
                             "2" => self.toggle_tool(ToolKind::Ellipse),
                             "3" => self.toggle_tool(ToolKind::Arrow),
@@ -1568,10 +1815,7 @@ impl ApplicationHandler for OverlayApp {
                             "f" if self.selection.is_some() => {
                                 self.finish_capture(event_loop, true);
                             }
-                            "r" => {
-                                self.color_idx = (self.color_idx + 1) % PALETTE.len();
-                                self.request_redraw_all();
-                            }
+                            "r" => self.set_color(self.color_idx + 1),
                             "p" => {
                                 if self.modifiers.shift_key() {
                                     self.beautify_preset = self.beautify_preset.next();
@@ -1581,18 +1825,13 @@ impl ApplicationHandler for OverlayApp {
                                 }
                                 self.request_redraw_all();
                             }
-                            "[" => {
-                                self.stroke_width = (self.stroke_width - 1.0).max(STROKE_MIN);
+                            "[" | "]" => {
+                                let step = if c == "[" { -1.0 } else { 1.0 };
+                                let level = self.size_for(self.active_kind()) + step;
+                                self.set_size(level, true);
                                 self.request_redraw_all();
                             }
-                            "]" => {
-                                self.stroke_width = (self.stroke_width + 1.0).min(STROKE_MAX);
-                                self.request_redraw_all();
-                            }
-                            "z" if cmd || self.selection.is_some() => {
-                                self.annotations.undo();
-                                self.request_redraw_all();
-                            }
+                            "z" if cmd || self.selection.is_some() => self.undo(),
                             _ => {}
                         }
                     }
@@ -1605,6 +1844,49 @@ impl ApplicationHandler for OverlayApp {
 }
 
 impl OverlayApp {
+    /// 绘制工具下单击（未拖动）：点中标注则选中，点空白则取消选中。
+    fn click_select(&mut self, pt: Point) {
+        let hit = self.selection.and_then(|frame| {
+            EditContext {
+                frame,
+                scale: self.owner_scale(),
+                tool: self.tool,
+                annotations: &self.annotations.items,
+                selected: None,
+            }
+            .annotation_at(pt)
+        });
+        self.selected = None;
+        if let Some(idx) = hit {
+            self.select_annotation(idx);
+        }
+    }
+
+    /// 开始框选；尚无选区时，单击优先吸附控件，其次吸附整窗。
+    fn start_new_selection(&mut self, window_id: WindowId, pt: Point) {
+        let snap_fallback = if self.owner.is_none() {
+            self.hovered_control
+                .as_ref()
+                .filter(|(wid, r, _)| *wid == window_id && r.contains(pt.x, pt.y))
+                .map(|(_, r, _)| *r)
+                .or_else(|| {
+                    self.hovered_window
+                        .as_ref()
+                        .filter(|(wid, sw)| *wid == window_id && sw.rect.contains(pt.x, pt.y))
+                        .map(|(_, sw)| sw.rect)
+                })
+        } else {
+            None
+        };
+        self.drag = Some(DragMode::NewSelection {
+            window_id,
+            start: pt,
+            moved: false,
+            snap_fallback,
+        });
+    }
+
+    /// 再次点击当前工具回到选择状态；换成别的绘制工具时，颜色和粗细改为作用于下一笔。
     fn toggle_tool(&mut self, next: ToolKind) {
         self.commit_text_edit();
         self.tool = if self.tool == next {
@@ -1612,16 +1894,16 @@ impl OverlayApp {
         } else {
             next
         };
+        if self.tool != ToolKind::Select {
+            self.selected = None;
+        }
         self.request_redraw_all();
     }
 
     fn handle_toolbar_action(&mut self, action: ToolbarAction, event_loop: &ActiveEventLoop) {
         match action {
             ToolbarAction::Tool(t) => self.toggle_tool(t),
-            ToolbarAction::SetColor(idx) => {
-                self.color_idx = idx;
-                self.request_redraw_all();
-            }
+            ToolbarAction::SetColor(idx) => self.set_color(idx),
             // 由鼠标按下分支直接进入拖动，不走单击动作
             ToolbarAction::DragStroke => {}
             ToolbarAction::ToggleBeautify => {
@@ -1638,11 +1920,7 @@ impl OverlayApp {
             ToolbarAction::Pin => {
                 self.finish_capture(event_loop, true);
             }
-            ToolbarAction::Undo => {
-                self.commit_text_edit();
-                self.annotations.undo();
-                self.request_redraw_all();
-            }
+            ToolbarAction::Undo => self.undo(),
             ToolbarAction::Cancel => {
                 self.outcome = Some(InteractiveOutcome::Cancelled);
                 event_loop.exit();
@@ -1719,8 +1997,9 @@ pub fn run_interactive_capture(
         cursor_pos: Point { x: 0, y: 0 },
         tool: ToolKind::Select,
         color_idx: 0,
-        stroke_width: 3.0,
+        sizes: [SIZE_DEFAULT; 4],
         annotations: AnnotationStack::default(),
+        selected: None,
         text_edit: None,
         drag: None,
         modifiers: ModifiersState::empty(),
@@ -1739,6 +2018,60 @@ pub fn run_interactive_capture(
         return Err(err);
     }
     Ok(app.outcome.unwrap_or(InteractiveOutcome::Cancelled))
+}
+
+/// 选中标注的外框与控制点。只画在遮罩上，不会进入导出图。
+fn draw_annotation_outline(
+    buf: &mut [u32],
+    bw: usize,
+    bh: usize,
+    frame: Rect,
+    a: &Annotation,
+    scale: f32,
+) {
+    const ACCENT: u32 = 0x0025_63EB;
+    let handles = a.handles();
+    // 箭头和矩形只显示控制点：外框对箭头没有意义，对矩形会盖住它自己的线条
+    if !matches!(a.tool(), ToolKind::Arrow | ToolKind::Rect) {
+        let (l, t, r, b) = a.bounds();
+        let grow = if handles.is_empty() { 5.0 * scale } else { 0.0 };
+        let corner = |x: f32, y: f32| Point {
+            x: frame.x + x.round() as i32,
+            y: frame.y + y.round() as i32,
+        };
+        let rect = Rect::from_points(corner(l - grow, t - grow), corner(r + grow, b + grow));
+        draw_rect_outline_xrgb(buf, bw, bh, rect, scale.round().max(1.0) as i32, ACCENT);
+    }
+    let r = 5.0 * scale;
+    let side = (r * 2.0).ceil() as u32 + 4;
+    let center = side as f32 * 0.5;
+    let Some(mut dot) = Pixmap::new(side, side) else {
+        return;
+    };
+    if let Some(path) = PathBuilder::from_circle(center, center, r) {
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Paint::default()
+        };
+        paint.set_color(Color::WHITE);
+        dot.fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+        paint.set_color(Color::from_rgba8(37, 99, 235, 255));
+        let stroke = Stroke {
+            width: 1.5 * scale,
+            ..Stroke::default()
+        };
+        dot.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
+    for (x, y) in handles {
+        let (x, y) = (frame.x as f32 + x - center, frame.y as f32 + y - center);
+        blit_pixmap(buf, bw, bh, &dot, x.round() as i32, y.round() as i32);
+    }
 }
 
 fn draw_active_text_editor(pixmap: &mut Pixmap, edit: &TextEditState, color: Color, scale: f32) {

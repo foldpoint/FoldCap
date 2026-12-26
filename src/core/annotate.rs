@@ -122,22 +122,291 @@ pub enum Annotation {
     },
 }
 
+/// 粗细滑块的档位范围，所有标注共用：线条即线宽，文字、序号、马赛克按档位换算成各自的大小。
+pub const SIZE_MIN: f32 = 2.0;
+pub const SIZE_MAX: f32 = 12.0;
+pub const SIZE_DEFAULT: f32 = 3.0;
+
+pub fn text_font_size(level: f32, scale: f32) -> f32 {
+    (14.0 + 4.0 * (level - SIZE_MIN)) * scale
+}
+
+pub fn step_badge_radius(level: f32, scale: f32) -> f32 {
+    (11.0 + 2.0 * (level - SIZE_MIN)) * scale
+}
+
+/// 预览与导出共用同一块大小语义：block_size 以 surface 物理像素存储，
+/// 预览时按 scale=1.0 直接使用，导出时按 image/surface 比例缩放，确保 Retina 与普屏完全一致。
+/// 最低档不小于默认颗粒，避免调小后还能辨认原文。
+pub fn mosaic_block_size(level: f32, scale: f32) -> u32 {
+    let grow = 1.0 + (level - SIZE_DEFAULT).max(0.0) * 0.25;
+    (12.0 * scale.max(1.0) * grow).round() as u32
+}
+
+impl Annotation {
+    pub fn tool(&self) -> ToolKind {
+        match self {
+            Self::Rect { .. } => ToolKind::Rect,
+            Self::Ellipse { .. } => ToolKind::Ellipse,
+            Self::Arrow { .. } => ToolKind::Arrow,
+            Self::Brush { .. } => ToolKind::Brush,
+            Self::Mosaic { .. } => ToolKind::Mosaic,
+            Self::StepBadge { .. } => ToolKind::StepBadge,
+            Self::Text { .. } => ToolKind::Text,
+        }
+    }
+
+    pub fn color(&self) -> Option<RgbaColor> {
+        match self {
+            Self::Rect { color, .. }
+            | Self::Ellipse { color, .. }
+            | Self::Arrow { color, .. }
+            | Self::Brush { color, .. }
+            | Self::StepBadge { color, .. }
+            | Self::Text { color, .. } => Some(*color),
+            Self::Mosaic { .. } => None,
+        }
+    }
+
+    pub fn set_color(&mut self, new: RgbaColor) {
+        match self {
+            Self::Rect { color, .. }
+            | Self::Ellipse { color, .. }
+            | Self::Arrow { color, .. }
+            | Self::Brush { color, .. }
+            | Self::StepBadge { color, .. }
+            | Self::Text { color, .. } => *color = new,
+            Self::Mosaic { .. } => {}
+        }
+    }
+
+    /// 当前大小对应的滑块档位。
+    pub fn size_level(&self, scale: f32) -> f32 {
+        let level = match self {
+            Self::Rect { stroke_width, .. }
+            | Self::Ellipse { stroke_width, .. }
+            | Self::Arrow { stroke_width, .. }
+            | Self::Brush { stroke_width, .. } => *stroke_width,
+            Self::Text { font_size, .. } => (font_size / scale - 14.0) / 4.0 + SIZE_MIN,
+            Self::StepBadge { radius, .. } => (radius / scale - 11.0) / 2.0 + SIZE_MIN,
+            Self::Mosaic { block_size, .. } => {
+                (*block_size as f32 / (12.0 * scale.max(1.0)) - 1.0) / 0.25 + SIZE_DEFAULT
+            }
+        };
+        level.round().clamp(SIZE_MIN, SIZE_MAX)
+    }
+
+    pub fn set_size_level(&mut self, level: f32, scale: f32) {
+        match self {
+            Self::Rect { stroke_width, .. }
+            | Self::Ellipse { stroke_width, .. }
+            | Self::Arrow { stroke_width, .. }
+            | Self::Brush { stroke_width, .. } => *stroke_width = level,
+            Self::Text { font_size, .. } => *font_size = text_font_size(level, scale),
+            Self::StepBadge { radius, .. } => *radius = step_badge_radius(level, scale),
+            Self::Mosaic { block_size, .. } => *block_size = mosaic_block_size(level, scale),
+        }
+    }
+
+    pub fn translate(&mut self, dx: f32, dy: f32) {
+        match self {
+            Self::Rect { x0, y0, x1, y1, .. }
+            | Self::Ellipse { x0, y0, x1, y1, .. }
+            | Self::Arrow { x0, y0, x1, y1, .. }
+            | Self::Mosaic { x0, y0, x1, y1, .. } => {
+                *x0 += dx;
+                *x1 += dx;
+                *y0 += dy;
+                *y1 += dy;
+            }
+            Self::Brush { points, .. } => {
+                for (x, y) in points {
+                    *x += dx;
+                    *y += dy;
+                }
+            }
+            Self::StepBadge { cx: x, cy: y, .. } | Self::Text { x, y, .. } => {
+                *x += dx;
+                *y += dy;
+            }
+        }
+    }
+
+    /// 外接矩形 `(left, top, right, bottom)`。
+    pub fn bounds(&self) -> (f32, f32, f32, f32) {
+        match self {
+            Self::Rect { x0, y0, x1, y1, .. }
+            | Self::Ellipse { x0, y0, x1, y1, .. }
+            | Self::Arrow { x0, y0, x1, y1, .. }
+            | Self::Mosaic { x0, y0, x1, y1, .. } => {
+                (x0.min(*x1), y0.min(*y1), x0.max(*x1), y0.max(*y1))
+            }
+            Self::Brush { points, .. } => points.iter().fold(
+                (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
+                |(l, t, r, b), &(x, y)| (l.min(x), t.min(y), r.max(x), b.max(y)),
+            ),
+            Self::StepBadge { cx, cy, radius, .. } => {
+                (cx - radius, cy - radius, cx + radius, cy + radius)
+            }
+            Self::Text {
+                x,
+                y,
+                text,
+                font_size,
+                ..
+            } => {
+                let (w, h) = measure_multiline_text(text, *font_size);
+                (*x, *y, x + w, y + h)
+            }
+        }
+    }
+
+    /// 可拖动的控制点：箭头为两端，框类为四角，其余标注只能整体移动。
+    pub fn handles(&self) -> Vec<(f32, f32)> {
+        match *self {
+            Self::Arrow { x0, y0, x1, y1, .. } => vec![(x0, y0), (x1, y1)],
+            Self::Rect { x0, y0, x1, y1, .. }
+            | Self::Ellipse { x0, y0, x1, y1, .. }
+            | Self::Mosaic { x0, y0, x1, y1, .. } => {
+                vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// 将 [`Self::handles`] 中的第 `index` 个控制点移到新位置。
+    pub fn move_handle(&mut self, index: usize, (x, y): (f32, f32)) {
+        match self {
+            Self::Arrow { x0, y0, x1, y1, .. } => {
+                if index == 0 {
+                    (*x0, *y0) = (x, y);
+                } else {
+                    (*x1, *y1) = (x, y);
+                }
+            }
+            Self::Rect { x0, y0, x1, y1, .. }
+            | Self::Ellipse { x0, y0, x1, y1, .. }
+            | Self::Mosaic { x0, y0, x1, y1, .. } => {
+                *(if matches!(index, 0 | 3) { x0 } else { x1 }) = x;
+                *(if matches!(index, 0 | 1) { y0 } else { y1 }) = y;
+            }
+            _ => {}
+        }
+    }
+
+    /// 空心图形只有线条可点中，这样大框内部仍能用来移动选区或点到别的标注。
+    pub fn hit_test(&self, px: f32, py: f32, tolerance: f32) -> bool {
+        let (l, t, r, b) = self.bounds();
+        let inside =
+            |grow: f32| px >= l - grow && px <= r + grow && py >= t - grow && py <= b + grow;
+        match self {
+            Self::Rect { stroke_width, .. } => {
+                let reach = tolerance + stroke_width * 0.5;
+                inside(reach) && !inside(-reach)
+            }
+            Self::Ellipse { stroke_width, .. } => {
+                let reach = tolerance + stroke_width * 0.5;
+                let (rx, ry) = ((r - l) * 0.5, (b - t) * 0.5);
+                let distance =
+                    |rx: f32, ry: f32| ((px - (l + r) * 0.5) / rx).hypot((py - (t + b) * 0.5) / ry);
+                distance(rx + reach, ry + reach) <= 1.0
+                    && (rx <= reach || ry <= reach || distance(rx - reach, ry - reach) >= 1.0)
+            }
+            Self::Arrow {
+                x0,
+                y0,
+                x1,
+                y1,
+                stroke_width,
+                ..
+            } => {
+                segment_distance((px, py), (*x0, *y0), (*x1, *y1)) <= tolerance + stroke_width * 0.5
+            }
+            Self::Brush {
+                points,
+                stroke_width,
+                ..
+            } => {
+                let reach = tolerance + stroke_width * 0.5;
+                inside(reach)
+                    && points
+                        .windows(2)
+                        .any(|p| segment_distance((px, py), p[0], p[1]) <= reach)
+            }
+            Self::StepBadge { cx, cy, radius, .. } => (px - cx).hypot(py - cy) <= *radius,
+            Self::Mosaic { .. } | Self::Text { .. } => inside(0.0),
+        }
+    }
+}
+
+fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
+}
+
+/// 标注列表与撤销历史。新增、修改、删除都可撤销。
 #[derive(Debug, Default, Clone)]
 pub struct AnnotationStack {
     pub items: Vec<Annotation>,
+    history: Vec<Vec<Annotation>>,
 }
 
 impl AnnotationStack {
-    pub fn push(&mut self, item: Annotation) {
-        self.items.push(item);
+    const MAX_HISTORY: usize = 100;
+
+    /// 修改现有标注前调用；一次拖动只记一步。
+    pub fn checkpoint(&mut self) {
+        if self.history.len() == Self::MAX_HISTORY {
+            self.history.remove(0);
+        }
+        self.history.push(self.items.clone());
     }
 
-    pub fn undo(&mut self) -> Option<Annotation> {
-        self.items.pop()
+    /// 新增标注并返回其序号。
+    pub fn push(&mut self, item: Annotation) -> usize {
+        self.checkpoint();
+        self.items.push(item);
+        self.items.len() - 1
+    }
+
+    pub fn remove(&mut self, index: usize) {
+        if index < self.items.len() {
+            self.checkpoint();
+            self.items.remove(index);
+        }
+    }
+
+    pub fn undo(&mut self) -> bool {
+        self.history.pop().is_some_and(|prev| {
+            self.items = prev;
+            true
+        })
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.history.is_empty()
+    }
+
+    /// 选区左上角移动后换算坐标，让标注留在原来的画面内容上；历史一并换算，撤销后不会错位。
+    pub fn translate_all(&mut self, dx: f32, dy: f32) {
+        for a in self
+            .items
+            .iter_mut()
+            .chain(self.history.iter_mut().flatten())
+        {
+            a.translate(dx, dy);
+        }
     }
 
     pub fn clear(&mut self) {
         self.items.clear();
+        self.history.clear();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -154,11 +423,6 @@ impl AnnotationStack {
             .max()
             .unwrap_or(0)
             + 1
-    }
-    /// 预览与导出共用同一块大小语义：block_size 以 surface 物理像素存储，
-    /// 预览时按 scale=1.0 直接使用，导出时按 image/surface 比例缩放，确保 Retina 与普屏完全一致。
-    pub fn mosaic_block_size_for_scale(scale: f32) -> u32 {
-        (12.0 * scale.max(1.0)).round().max(6.0) as u32
     }
 }
 
@@ -607,6 +871,121 @@ mod tests {
     use super::*;
     use image::Rgba;
 
+    fn one_of_each() -> Vec<Annotation> {
+        let (color, stroke_width) = (RgbaColor::RED, 3.0);
+        let (x0, y0, x1, y1) = (40.0, 30.0, 200.0, 120.0);
+        vec![
+            Annotation::Rect {
+                x0,
+                y0,
+                x1,
+                y1,
+                color,
+                stroke_width,
+            },
+            Annotation::Ellipse {
+                x0,
+                y0,
+                x1,
+                y1,
+                color,
+                stroke_width,
+            },
+            Annotation::Arrow {
+                x0,
+                y0,
+                x1,
+                y1,
+                color,
+                stroke_width,
+            },
+            Annotation::Brush {
+                points: vec![(x0, y0), (90.0, 80.0), (x1, y1)],
+                color,
+                stroke_width,
+            },
+            Annotation::Mosaic {
+                x0,
+                y0,
+                x1,
+                y1,
+                block_size: mosaic_block_size(SIZE_DEFAULT, 2.0),
+            },
+            Annotation::StepBadge {
+                cx: 80.0,
+                cy: 80.0,
+                number: 1,
+                color,
+                radius: step_badge_radius(SIZE_DEFAULT, 2.0),
+            },
+            Annotation::Text {
+                x: x0,
+                y: y0,
+                text: "标注".into(),
+                color,
+                font_size: text_font_size(SIZE_DEFAULT, 2.0),
+            },
+        ]
+    }
+
+    #[test]
+    fn color_and_size_apply_to_every_kind_and_round_trip() {
+        for mut a in one_of_each() {
+            assert_eq!(a.size_level(2.0), SIZE_DEFAULT, "{a:?}");
+            for level in [3.0, 7.0, 12.0] {
+                a.set_size_level(level, 2.0);
+                assert_eq!(a.size_level(2.0), level, "{a:?}");
+            }
+            a.set_color(RgbaColor::BLUE);
+            if a.tool() != ToolKind::Mosaic {
+                assert_eq!(a.color(), Some(RgbaColor::BLUE));
+            }
+        }
+        // 马赛克最低档不能比默认颗粒更细
+        assert_eq!(mosaic_block_size(SIZE_MIN, 2.0), 24);
+    }
+
+    #[test]
+    fn hollow_shapes_are_hit_on_their_outline_only() {
+        let all = one_of_each();
+        let (rect, ellipse, arrow, mosaic) = (&all[0], &all[1], &all[2], &all[4]);
+        assert!(rect.hit_test(40.0, 70.0, 6.0) && !rect.hit_test(120.0, 75.0, 6.0));
+        assert!(ellipse.hit_test(120.0, 30.0, 6.0) && !ellipse.hit_test(120.0, 75.0, 6.0));
+        assert!(!ellipse.hit_test(42.0, 32.0, 6.0));
+        assert!(arrow.hit_test(120.0, 75.0, 6.0) && !arrow.hit_test(180.0, 40.0, 6.0));
+        assert!(mosaic.hit_test(120.0, 75.0, 6.0));
+    }
+
+    #[test]
+    fn dragging_a_corner_keeps_the_opposite_corner() {
+        for a in one_of_each().into_iter().filter(|a| a.handles().len() == 4) {
+            for i in 0..4 {
+                let mut moved = a.clone();
+                moved.move_handle(i, (500.0, 400.0));
+                assert_eq!(moved.handles()[i], (500.0, 400.0));
+                assert_eq!(moved.handles()[(i + 2) % 4], a.handles()[(i + 2) % 4]);
+            }
+        }
+    }
+
+    #[test]
+    fn undo_restores_edits_and_stays_aligned_after_moving_the_frame() {
+        let mut stack = AnnotationStack::default();
+        let idx = stack.push(one_of_each().remove(2));
+        stack.checkpoint();
+        stack.items[idx].set_color(RgbaColor::GREEN);
+        stack.translate_all(-15.0, 10.0);
+        stack.remove(idx);
+        assert!(stack.is_empty());
+
+        assert!(stack.undo());
+        assert_eq!(stack.items[0].color(), Some(RgbaColor::GREEN));
+        assert!(stack.undo());
+        assert_eq!(stack.items[0].color(), Some(RgbaColor::RED));
+        assert_eq!(stack.items[0].handles()[0], (25.0, 40.0));
+        assert!(stack.undo() && stack.is_empty() && !stack.undo());
+    }
+
     #[test]
     fn frame_mosaic_matches_export_mosaic_and_stays_inside_the_area() {
         let (fw, fh) = (90u32, 70u32);
@@ -719,7 +1098,7 @@ mod tests {
     #[test]
     fn retina_mosaic_preview_and_export_block_sizes_match() {
         // 模拟 Retina 2x 屏幕：surface 尺寸 == 抓取物理像素尺寸（scale_x == 1.0, scale == 2.0）
-        let bs = AnnotationStack::mosaic_block_size_for_scale(2.0);
+        let bs = mosaic_block_size(SIZE_DEFAULT, 2.0);
         assert_eq!(bs, 24);
         let base = RgbaImage::from_fn(48, 48, |x, _| {
             if x < 12 {
