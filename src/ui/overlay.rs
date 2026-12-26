@@ -249,6 +249,8 @@ struct OverlayApp {
     overlay_ready_ms: u64,
 
     panes: HashMap<WindowId, MonitorPane>,
+    #[cfg(windows)]
+    bench_presented: Option<std::collections::HashSet<WindowId>>,
     owner: Option<WindowId>,
     selection: Option<Rect>,
     hovered_window: Option<(WindowId, SnapWindow)>,
@@ -931,8 +933,44 @@ impl OverlayApp {
             }
         }
 
-        if buffer.present().is_ok() && self.overlay_ready_ms == 0 {
+        if buffer.present().is_err() {
+            return;
+        }
+        if self.overlay_ready_ms == 0 {
             self.overlay_ready_ms = self.started_at.elapsed().as_millis() as u64;
+        }
+        // The launcher shares the Windows performance counter. Timestamp before
+        // formatting or pipe delivery, even when the user later cancels.
+        #[cfg(windows)]
+        if let Some(seen) = &mut self.bench_presented
+            && seen.insert(window_id)
+            && seen.len() == self.panes.len()
+        {
+            let mut ticks = 0;
+            if unsafe {
+                windows_sys::Win32::System::Performance::QueryPerformanceCounter(&mut ticks)
+            } != 0
+            {
+                let mut layout = self
+                    .panes
+                    .values()
+                    .map(|p| {
+                        let m = &p.frozen.info;
+                        format!(
+                            "{}:{}:{}:{}:{}:{:.0}:{}",
+                            m.index,
+                            m.x,
+                            m.y,
+                            m.width,
+                            m.height,
+                            p.scale * 100.0,
+                            u8::from(m.is_primary)
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                layout.sort();
+                eprintln!("FOLDCAP_READY {ticks} {}", layout.join("|"));
+            }
         }
     }
 }
@@ -1706,6 +1744,9 @@ pub fn run_interactive_capture(
         started_at,
         overlay_ready_ms: 0,
         panes: HashMap::new(),
+        #[cfg(windows)]
+        bench_presented: (std::env::var("FOLDCAP_BENCH").as_deref() == Ok("1"))
+            .then(std::collections::HashSet::new),
         owner: None,
         selection: None,
         hovered_window: None,

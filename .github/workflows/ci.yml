@@ -138,6 +138,43 @@ jobs:
             Write-Error "Found leaked USERPROFILE path in Windows binary"
             exit 1
           }
+      - name: Check measurement helper and summary with Windows PowerShell
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -Path "$PWD/scripts/WindowsBench.cs"
+          $fixture = New-Item -ItemType Directory -Path scripts/fixture
+          @(
+            'os,sp,bits,layout,group,status,readyMs,peakWorkingSetBytes,maxPrivateBytes'
+            'test,0,32,0:-1:0:1:1:100:0,repeat,ok,10,20,30'
+            'test,0,32,0:-1:0:1:1:100:0,repeat,ok,15,30,40'
+            'test,0,32,0:-1:0:1:1:100:0,first,ok,90,30,40'
+            'test,0,32,0:-1:0:1:1:100:0,repeat,timeout,,0,0'
+          ) | Set-Content "$fixture/sample.csv" -Encoding ASCII
+          $summary = & ./scripts/Measure-FoldCap.ps1 -Results fixture -SummaryOnly
+          if ($summary -notcontains 'Attempts=4 invalid=1' -or
+              $summary -notcontains '  readyMs median=12.5 max=15' -or
+              $summary -notcontains '  readyMs median=90 max=90') { throw "Unexpected summary: $summary" }
+      - name: Assemble Windows test kit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $kit = New-Item -ItemType Directory -Path kit
+          Copy-Item "target/${{ matrix.target }}/release/foldcap.exe" $kit
+          Copy-Item scripts/Measure-FoldCap.ps1, scripts/WindowsBench.cs, scripts/WINDOWS.md, LICENSE $kit
+          Copy-Item scripts/licenses $kit -Recurse
+          "${{ matrix.target }} $env:GITHUB_SHA" | Set-Content kit/build.txt -Encoding ascii
+          $files = Get-ChildItem kit -File -Recurse | Sort-Object FullName
+          $files | ForEach-Object {
+            $relative = [IO.Path]::GetRelativePath($kit.FullName, $_.FullName)
+            "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)  $relative"
+          } | Set-Content kit/SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@v7
+        with:
+          name: foldcap-bench-${{ matrix.label }}
+          path: kit/
+          if-no-files-found: error
+          retention-days: 5
 
   linux:
     name: Linux (X11/Wayland build & test)
