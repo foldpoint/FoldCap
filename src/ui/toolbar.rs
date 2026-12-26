@@ -3,7 +3,7 @@
 
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
-use crate::core::annotate::{RgbaColor, SIZE_MAX, SIZE_MIN, ToolKind};
+use crate::core::annotate::{MosaicShape, MosaicStyle, RgbaColor, SIZE_MAX, SIZE_MIN, ToolKind};
 use crate::core::beautify::{BeautifyPreset, rounded_rect_path};
 use crate::core::geometry::Rect;
 use crate::core::text::{draw_text, measure_text};
@@ -15,6 +15,8 @@ const LABEL_PX: f32 = 13.0;
 pub enum ToolbarAction {
     Tool(ToolKind),
     SetColor(usize),
+    SetMosaicShape(MosaicShape),
+    SetMosaicStyle(MosaicStyle),
     /// 按下后进入拖动，数值由 [`ToolbarLayout::stroke_at`] 换算。
     DragStroke,
     ToggleBeautify,
@@ -27,6 +29,7 @@ pub enum ToolbarAction {
 #[derive(Debug, Clone, PartialEq)]
 enum ItemContent {
     Icon(IconKind),
+    SmallIcon(IconKind),
     Swatch(RgbaColor),
     StrokeSlider,
     IconLabel(IconKind, String),
@@ -51,6 +54,8 @@ pub struct ToolbarState<'a> {
     pub tool: ToolKind,
     pub palette: &'a [RgbaColor],
     pub color_idx: usize,
+    /// 正在使用马赛克或选中了马赛克时，副条以形状与样式代替颜色
+    pub mosaic: Option<(MosaicShape, MosaicStyle)>,
     pub stroke_width: f32,
     pub beautify: Option<BeautifyPreset>,
     pub can_undo: bool,
@@ -77,6 +82,32 @@ const TOOLS: [(ToolKind, IconKind, &str); 8] = [
     (ToolKind::Mosaic, IconKind::Mosaic, "马赛克 [5]"),
     (ToolKind::StepBadge, IconKind::StepBadge, "步骤序号 [6]"),
     (ToolKind::Text, IconKind::Text, "文字 [T/7]"),
+];
+
+const MOSAIC_SHAPES: [(ToolbarAction, IconKind, &str); 2] = [
+    (
+        ToolbarAction::SetMosaicShape(MosaicShape::Rect),
+        IconKind::Rect,
+        "矩形区域",
+    ),
+    (
+        ToolbarAction::SetMosaicShape(MosaicShape::Ellipse),
+        IconKind::Ellipse,
+        "椭圆区域",
+    ),
+];
+
+const MOSAIC_STYLES: [(ToolbarAction, IconKind, &str); 2] = [
+    (
+        ToolbarAction::SetMosaicStyle(MosaicStyle::Pixel),
+        IconKind::Mosaic,
+        "方格马赛克",
+    ),
+    (
+        ToolbarAction::SetMosaicStyle(MosaicStyle::Stripe),
+        IconKind::Stripe,
+        "斜纹马赛克",
+    ),
 ];
 
 const ACTIONS: [(ToolbarAction, IconKind, &str); 4] = [
@@ -118,19 +149,26 @@ impl ToolbarLayout {
         let main_w = pad * 2 + group_w(TOOLS.len()) + sep_w + group_w(ACTIONS.len());
         let block_h = main_h + row_gap + sub_h;
 
-        // 副条宽度：尺寸 | 颜色 | 粗细 | 美化
+        // 副条宽度：尺寸 | 颜色（马赛克为形状与样式）| 粗细 | 美化
         let label_pad = px(11.0);
         let text_w = |t: &str| measure_text(t, LABEL_PX * s).0.ceil() as i32;
         let size_label = format!("{} × {}", state.image_size.0, state.image_size.1);
         let size_w = text_w(&size_label) + label_pad * 2;
         let (swatch, color_pad) = (px(24.0), px(5.0));
         let colors_w = color_pad * 2 + swatch * state.palette.len() as i32;
+        let (option, option_pad) = (px(32.0), px(3.0));
+        let options_w = option_pad * 2 + option * 2;
+        let middle_w = if state.mosaic.is_some() {
+            options_w * 2 + row_gap
+        } else {
+            colors_w
+        };
         let track_w = px(52.0);
         // 数字区按最宽的两位数预留，拖动时胶囊宽度不变
         let stroke_w = label_pad + track_w + px(13.0) + text_w("12") + label_pad;
         let beautify_text = beautify_label(state.beautify).to_string();
         let beautify_w = px(30.0) + text_w(&beautify_text) + label_pad;
-        let sub_w = size_w + colors_w + stroke_w + beautify_w + row_gap * 3;
+        let sub_w = size_w + middle_w + stroke_w + beautify_w + row_gap * 3;
 
         let (sw, sh) = (state.surface.0 as i32, state.surface.1 as i32);
         let sel = state.selection;
@@ -187,21 +225,41 @@ impl ToolbarLayout {
         panels.push(Rect::new(sx, sub_y, size_w as u32, sub_h as u32));
         sx += size_w + row_gap;
 
-        panels.push(Rect::new(sx, sub_y, colors_w as u32, sub_h as u32));
-        for (idx, color) in state.palette.iter().enumerate() {
-            items.push(ToolbarItem {
-                rect: Rect::new(
-                    sx + color_pad + swatch * idx as i32,
-                    sub_y,
-                    swatch as u32,
-                    sub_h as u32,
-                ),
-                action: ToolbarAction::SetColor(idx),
-                tooltip: "颜色 [R]",
-                content: ItemContent::Swatch(*color),
-            });
+        if state.mosaic.is_some() {
+            for group in [MOSAIC_SHAPES, MOSAIC_STYLES] {
+                panels.push(Rect::new(sx, sub_y, options_w as u32, sub_h as u32));
+                for (idx, (action, icon, tooltip)) in group.into_iter().enumerate() {
+                    items.push(ToolbarItem {
+                        rect: Rect::new(
+                            sx + option_pad + option * idx as i32,
+                            sub_y + option_pad,
+                            option as u32,
+                            (sub_h - option_pad * 2) as u32,
+                        ),
+                        action,
+                        tooltip,
+                        content: ItemContent::SmallIcon(icon),
+                    });
+                }
+                sx += options_w + row_gap;
+            }
+        } else {
+            panels.push(Rect::new(sx, sub_y, colors_w as u32, sub_h as u32));
+            for (idx, color) in state.palette.iter().enumerate() {
+                items.push(ToolbarItem {
+                    rect: Rect::new(
+                        sx + color_pad + swatch * idx as i32,
+                        sub_y,
+                        swatch as u32,
+                        sub_h as u32,
+                    ),
+                    action: ToolbarAction::SetColor(idx),
+                    tooltip: "颜色 [R]",
+                    content: ItemContent::Swatch(*color),
+                });
+            }
+            sx += colors_w + row_gap;
         }
-        sx += colors_w + row_gap;
 
         let stroke_rect = Rect::new(sx, sub_y, stroke_w as u32, sub_h as u32);
         let stroke_track = Rect::new(sx + label_pad, sub_y, track_w as u32, sub_h as u32);
@@ -326,6 +384,8 @@ impl ToolbarLayout {
             let selected = match item.action {
                 ToolbarAction::Tool(t) => t == state.tool,
                 ToolbarAction::ToggleBeautify => state.beautify.is_some(),
+                ToolbarAction::SetMosaicShape(v) => state.mosaic.is_some_and(|m| m.0 == v),
+                ToolbarAction::SetMosaicStyle(v) => state.mosaic.is_some_and(|m| m.1 == v),
                 _ => false,
             };
             let disabled = item.action == ToolbarAction::Undo && !state.can_undo;
@@ -350,6 +410,12 @@ impl ToolbarLayout {
                         fill_round(&mut pm, (x, y, w, h), 8.0 * s, c);
                     }
                     draw_icon(&mut pm, *icon, x + w * 0.5, y + h * 0.5, 26.0 * s, color);
+                }
+                ItemContent::SmallIcon(icon) => {
+                    if let Some(c) = back {
+                        fill_round(&mut pm, (x, y, w, h), 6.5 * s, c);
+                    }
+                    draw_icon(&mut pm, *icon, x + w * 0.5, y + h * 0.5, 21.0 * s, color);
                 }
                 ItemContent::Swatch(swatch) => {
                     let ToolbarAction::SetColor(color_idx) = item.action else {
@@ -612,6 +678,7 @@ mod tests {
             tool: ToolKind::Select,
             palette: &PALETTE,
             color_idx: 0,
+            mosaic: None,
             stroke_width: 3.0,
             beautify: None,
             can_undo: false,
@@ -672,6 +739,31 @@ mod tests {
         assert_eq!(l.item_at(sep.x, sep.y), None);
         assert!(l.covers(sep.x, sep.y));
         assert!(!l.covers(st.selection.x, st.selection.y));
+    }
+
+    #[test]
+    fn mosaic_options_replace_colors_only_for_mosaics() {
+        let mut st = state(Rect::new(500, 100, 600, 300), 1.0);
+        let has = |l: &ToolbarLayout, f: fn(&ToolbarAction) -> bool| {
+            l.items.iter().filter(|i| f(&i.action)).count()
+        };
+        let is_color = |a: &ToolbarAction| matches!(a, ToolbarAction::SetColor(_));
+        let is_mosaic = |a: &ToolbarAction| {
+            matches!(
+                a,
+                ToolbarAction::SetMosaicShape(_) | ToolbarAction::SetMosaicStyle(_)
+            )
+        };
+        let l = ToolbarLayout::new(&st);
+        assert_eq!((has(&l, is_color), has(&l, is_mosaic)), (5, 0));
+
+        st.mosaic = Some((MosaicShape::Ellipse, MosaicStyle::Stripe));
+        let l = ToolbarLayout::new(&st);
+        assert_eq!((has(&l, is_color), has(&l, is_mosaic)), (0, 4));
+        assert_on_screen(&l, &st);
+        for pair in l.panels[1..].windows(2) {
+            assert!(pair[0].right() < pair[1].x, "胶囊不应重叠");
+        }
     }
 
     #[test]

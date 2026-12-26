@@ -14,10 +14,10 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window, WindowAttributes, WindowId, WindowLevel};
 
 use crate::core::annotate::{
-    Annotation, AnnotationStack, RgbaColor, SIZE_DEFAULT, SIZE_MAX, SIZE_MIN, ToolKind,
-    apply_mosaic_xrgb, draw_multiline_text_annotation, draw_vector_annotations,
-    measure_multiline_text, mosaic_block_size, render_annotations_onto_image, step_badge_radius,
-    text_font_size,
+    Annotation, AnnotationStack, MosaicLook, MosaicShape, MosaicStyle, RgbaColor, SIZE_DEFAULT,
+    SIZE_MAX, SIZE_MIN, ToolKind, apply_mosaic_xrgb, draw_multiline_text_annotation,
+    draw_vector_annotations, measure_multiline_text, mosaic_block_size,
+    render_annotations_onto_image, step_badge_radius, text_font_size,
 };
 use crate::core::beautify::{BeautifyPreset, rounded_rect_path};
 use crate::core::capture::{
@@ -279,6 +279,8 @@ struct OverlayApp {
     color_idx: usize,
     /// 线条、文字、序号、马赛克各自的大小档位，互不影响
     sizes: [f32; 4],
+    mosaic_shape: MosaicShape,
+    mosaic_style: MosaicStyle,
     beautify_enabled: bool,
     beautify_preset: BeautifyPreset,
     annotations: AnnotationStack,
@@ -418,7 +420,28 @@ impl OverlayApp {
         {
             self.color_idx = i;
         }
+        if let Annotation::Mosaic { shape, style, .. } = a {
+            self.mosaic_shape = *shape;
+            self.mosaic_style = *style;
+        }
         self.selected = Some(idx);
+    }
+
+    /// 切换马赛克的形状与样式；选中马赛克时直接改它。
+    fn set_mosaic(&mut self, new_shape: MosaicShape, new_style: MosaicStyle) {
+        self.mosaic_shape = new_shape;
+        self.mosaic_style = new_style;
+        if let Some(i) = self.selected
+            && let Annotation::Mosaic { shape, style, .. } = self.annotations.items[i]
+            && (shape, style) != (new_shape, new_style)
+        {
+            self.annotations.checkpoint();
+            if let Annotation::Mosaic { shape, style, .. } = &mut self.annotations.items[i] {
+                *shape = new_shape;
+                *style = new_style;
+            }
+        }
+        self.request_redraw_all();
     }
 
     fn set_color(&mut self, idx: usize) {
@@ -530,6 +553,8 @@ impl OverlayApp {
             tool: self.tool,
             palette: &PALETTE,
             color_idx: self.color_idx,
+            mosaic: (self.active_kind() == ToolKind::Mosaic)
+                .then_some((self.mosaic_shape, self.mosaic_style)),
             stroke_width: self.size_for(self.active_kind()),
             beautify: self.beautify_enabled.then_some(self.beautify_preset),
             can_undo: self.annotations.can_undo(),
@@ -586,6 +611,8 @@ impl OverlayApp {
                         x1: *x1,
                         y1: *y1,
                         block_size: mosaic_block_size(self.size_for(ToolKind::Mosaic), scale),
+                        shape: self.mosaic_shape,
+                        style: self.mosaic_style,
                     }),
                     _ => None,
                 }
@@ -920,10 +947,17 @@ impl OverlayApp {
                         x1,
                         y1,
                         block_size,
+                        shape,
+                        style,
                     } = a
                     {
                         let corners = [x0, y0, x1, y1].map(|v| v.round() as i32);
-                        apply_mosaic_xrgb(&mut buffer, w, clamped, corners, *block_size);
+                        let look = MosaicLook {
+                            block_size: *block_size,
+                            shape: *shape,
+                            style: *style,
+                        };
+                        apply_mosaic_xrgb(&mut buffer, w, clamped, corners, look);
                     }
                 }
 
@@ -1904,6 +1938,8 @@ impl OverlayApp {
         match action {
             ToolbarAction::Tool(t) => self.toggle_tool(t),
             ToolbarAction::SetColor(idx) => self.set_color(idx),
+            ToolbarAction::SetMosaicShape(shape) => self.set_mosaic(shape, self.mosaic_style),
+            ToolbarAction::SetMosaicStyle(style) => self.set_mosaic(self.mosaic_shape, style),
             // 由鼠标按下分支直接进入拖动，不走单击动作
             ToolbarAction::DragStroke => {}
             ToolbarAction::ToggleBeautify => {
@@ -1998,6 +2034,8 @@ pub fn run_interactive_capture(
         tool: ToolKind::Select,
         color_idx: 0,
         sizes: [SIZE_DEFAULT; 4],
+        mosaic_shape: MosaicShape::default(),
+        mosaic_style: MosaicStyle::default(),
         annotations: AnnotationStack::default(),
         selected: None,
         text_edit: None,
