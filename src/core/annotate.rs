@@ -1,3 +1,4 @@
+use super::geometry::Rect;
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use tiny_skia::{
@@ -494,51 +495,75 @@ pub fn draw_step_badge(
 }
 
 pub fn apply_mosaic(img: &mut RgbaImage, x0: i32, y0: i32, x1: i32, y1: i32, block_size: u32) {
-    let w = img.width() as i32;
-    let h = img.height() as i32;
-    let left = x0.min(x1).clamp(0, w);
-    let right = x0.max(x1).clamp(0, w);
-    let top = y0.min(y1).clamp(0, h);
-    let bottom = y0.max(y1).clamp(0, h);
-    let bs = block_size.max(4) as i32;
-    if right <= left || bottom <= top {
-        return;
-    }
+    let (w, h) = (img.width(), img.height());
+    let (pixels, _) = img.as_chunks_mut::<4>();
+    mosaic_pixels(
+        pixels,
+        w as usize,
+        (w, h),
+        [x0, y0, x1, y1],
+        block_size,
+        |p| [p[0], p[1], p[2]].map(u32::from),
+        |[r, g, b]| [r as u8, g as u8, b as u8, 255],
+    );
+}
 
-    let mut by = top;
-    while by < bottom {
-        let y_end = (by + bs).min(bottom);
-        let mut bx = left;
-        while bx < right {
-            let x_end = (bx + bs).min(right);
-            let mut sr: u64 = 0;
-            let mut sg: u64 = 0;
-            let mut sb: u64 = 0;
-            let mut count: u64 = 0;
-            for py in by..y_end {
-                for px in bx..x_end {
-                    let p = img.get_pixel(px as u32, py as u32).0;
-                    sr += p[0] as u64;
-                    sg += p[1] as u64;
-                    sb += p[2] as u64;
-                    count += 1;
-                }
-            }
-            if let (Some(r), Some(g), Some(b)) = (
-                sr.checked_div(count),
-                sg.checked_div(count),
-                sb.checked_div(count),
-            ) {
-                let avg = [r as u8, g as u8, b as u8, 255];
-                for py in by..y_end {
-                    for px in bx..x_end {
-                        img.put_pixel(px as u32, py as u32, image::Rgba(avg));
+/// 直接在 `0x00RRGGBB` 帧缓冲的 `area` 内打码，坐标相对 `area` 左上角；取色与导出完全一致。
+pub fn apply_mosaic_xrgb(
+    frame: &mut [u32],
+    stride: usize,
+    area: Rect,
+    corners: [i32; 4],
+    block_size: u32,
+) {
+    let start = area.y as usize * stride + area.x as usize;
+    let Some(pixels) = frame.get_mut(start..) else {
+        return;
+    };
+    mosaic_pixels(
+        pixels,
+        stride,
+        (area.width, area.height),
+        corners,
+        block_size,
+        |p| [(p >> 16) & 0xff, (p >> 8) & 0xff, p & 0xff],
+        |[r, g, b]| (r << 16) | (g << 8) | b,
+    );
+}
+
+fn mosaic_pixels<T: Copy>(
+    pixels: &mut [T],
+    stride: usize,
+    (w, h): (u32, u32),
+    [x0, y0, x1, y1]: [i32; 4],
+    block_size: u32,
+    unpack: impl Fn(T) -> [u32; 3],
+    pack: impl Fn([u32; 3]) -> T,
+) {
+    let left = x0.min(x1).clamp(0, w as i32) as usize;
+    let right = x0.max(x1).clamp(0, w as i32) as usize;
+    let top = y0.min(y1).clamp(0, h as i32) as usize;
+    let bottom = y0.max(y1).clamp(0, h as i32) as usize;
+    let block = block_size.max(4) as usize;
+
+    for by in (top..bottom).step_by(block) {
+        let y_end = (by + block).min(bottom);
+        for bx in (left..right).step_by(block) {
+            let x_end = (bx + block).min(right);
+            let mut sum = [0u64; 3];
+            for y in by..y_end {
+                for &p in &pixels[y * stride + bx..y * stride + x_end] {
+                    for (total, channel) in sum.iter_mut().zip(unpack(p)) {
+                        *total += u64::from(channel);
                     }
                 }
             }
-            bx += bs;
+            let count = ((y_end - by) * (x_end - bx)) as u64;
+            let average = pack(sum.map(|total| (total / count) as u32));
+            for y in by..y_end {
+                pixels[y * stride + bx..y * stride + x_end].fill(average);
+            }
         }
-        by += bs;
     }
 }
 
@@ -581,6 +606,41 @@ fn composite_premul_pixmap_onto_rgba(dst: &mut RgbaImage, layer: &Pixmap) {
 mod tests {
     use super::*;
     use image::Rgba;
+
+    #[test]
+    fn frame_mosaic_matches_export_mosaic_and_stays_inside_the_area() {
+        let (fw, fh) = (90u32, 70u32);
+        let area = Rect::new(13, 9, 61, 47);
+        let color = |x: u32, y: u32| [(x * 7) as u8, (y * 5) as u8, (x * y) as u8];
+        let mut frame: Vec<u32> = (0..fw * fh)
+            .map(|i| {
+                let [r, g, b] = color(i % fw, i / fw).map(u32::from);
+                (r << 16) | (g << 8) | b
+            })
+            .collect();
+        let before = frame.clone();
+        let mut export = RgbaImage::from_fn(area.width, area.height, |x, y| {
+            let [r, g, b] = color(x + area.x as u32, y + area.y as u32);
+            image::Rgba([r, g, b, 255])
+        });
+        // 反向拖拽且两端超出选区
+        let corners = [200, 40, -5, 6];
+        let [x0, y0, x1, y1] = corners;
+        apply_mosaic_xrgb(&mut frame, fw as usize, area, corners, 12);
+        apply_mosaic(&mut export, x0, y0, x1, y1, 12);
+        for y in 0..fh as i32 {
+            for x in 0..fw as i32 {
+                let got = frame[(y * fw as i32 + x) as usize];
+                if area.contains(x, y) {
+                    let p = export.get_pixel((x - area.x) as u32, (y - area.y) as u32).0;
+                    let want = u32::from_be_bytes([0, p[0], p[1], p[2]]);
+                    assert_eq!(got, want, "{x},{y}");
+                } else {
+                    assert_eq!(got, before[(y * fw as i32 + x) as usize], "{x},{y}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn mosaic_averages_pixels_in_region() {

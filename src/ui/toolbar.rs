@@ -44,7 +44,7 @@ pub struct ToolbarItem {
 }
 
 /// 绘制功能条所需的界面状态快照。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ToolbarState<'a> {
     pub scale: f32,
     pub surface: (u32, u32),
@@ -100,6 +100,10 @@ fn beautify_label(preset: Option<BeautifyPreset>) -> &'static str {
         Some(BeautifyPreset::Aurora) => "极光",
         Some(BeautifyPreset::Slate) => "岩灰",
     }
+}
+
+fn shadow_bleed(scale: f32) -> i32 {
+    (12.0 * scale.max(1.0)).ceil() as i32
 }
 
 impl ToolbarLayout {
@@ -266,15 +270,16 @@ impl ToolbarLayout {
         Some((x.round() as i32, y))
     }
 
-    /// 绘制整块功能条，返回位图与其在画面中的左上角。
-    pub fn render(
-        &self,
-        state: &ToolbarState,
-        hovered: Option<usize>,
-    ) -> Option<(Pixmap, i32, i32)> {
+    /// 位图左上角在画面中的位置，四周留出投影的范围。
+    fn origin(&self, scale: f32) -> (i32, i32) {
+        let bleed = shadow_bleed(scale);
+        (self.bounds.x - bleed, self.bounds.y - bleed)
+    }
+
+    fn render(&self, state: &ToolbarState, hovered: Option<usize>) -> Option<Pixmap> {
         let s = state.scale.max(1.0);
-        let bleed = (12.0 * s).ceil() as i32;
-        let (ox, oy) = (self.bounds.x - bleed, self.bounds.y - bleed);
+        let bleed = shadow_bleed(s);
+        let (ox, oy) = self.origin(s);
         let mut pm = Pixmap::new(
             self.bounds.width + bleed as u32 * 2,
             self.bounds.height + bleed as u32 * 2,
@@ -378,7 +383,38 @@ impl ToolbarLayout {
                 }
             }
         }
-        Some((pm, ox, oy))
+        Some(pm)
+    }
+}
+
+/// 缓存画好的功能条。移动选区时外观不变，只需换个位置贴图。
+#[derive(Default)]
+pub struct ToolbarCache {
+    key: Option<(ToolbarState<'static>, bool, Option<usize>)>,
+    pixmap: Option<Pixmap>,
+}
+
+impl ToolbarCache {
+    pub fn render(
+        &mut self,
+        layout: &ToolbarLayout,
+        state: &ToolbarState<'static>,
+        hovered: Option<usize>,
+    ) -> Option<(&Pixmap, i32, i32)> {
+        // 位置不影响外观，只有副条在上还是在下会改变
+        let look = ToolbarState {
+            surface: (0, 0),
+            selection: Rect::new(0, 0, 0, 0),
+            ..*state
+        };
+        let sub_above = layout.panels[1].y < layout.panels[0].y;
+        let key = Some((look, sub_above, hovered));
+        if self.key != key || self.pixmap.is_none() {
+            self.pixmap = layout.render(state, hovered);
+            self.key = key;
+        }
+        let (x, y) = layout.origin(state.scale);
+        self.pixmap.as_ref().map(|pm| (pm, x, y))
     }
 }
 
@@ -397,16 +433,36 @@ fn fill_round(pm: &mut Pixmap, (x, y, w, h): (f32, f32, f32, f32), radius: f32, 
     }
 }
 
-/// 叠加外扩的低透明圆角矩形近似柔和投影，外层更淡。
+/// 按到圆角矩形边缘的距离直接写入投影透明度，越远越淡。
+/// 须在画任何底板之前调用：投影是纯黑，此时位图只有 alpha 通道有值。
 fn draw_shadow(pm: &mut Pixmap, (x, y, w, h): (f32, f32, f32, f32), radius: f32, s: f32) {
-    for step in 1..=9 {
-        let grow = step as f32 * s;
-        fill_round(
-            pm,
-            (x - grow, y - grow + 2.0 * s, w + grow * 2.0, h + grow * 2.0),
-            radius + grow,
-            Color::from_rgba8(0, 0, 0, if step > 5 { 2 } else { 5 }),
-        );
+    const PEAK: f32 = 0.14;
+    let reach = 9.0 * s;
+    let y = y + 2.0 * s;
+    let (cx, cy) = (x + w * 0.5, y + h * 0.5);
+    let (inner_w, inner_h) = (w * 0.5 - radius, h * 0.5 - radius);
+    let (pw, ph) = (pm.width() as usize, pm.height() as usize);
+    let clamp = |v: f32, max: usize| (v.max(0.0) as usize).min(max);
+    let (x0, x1) = (clamp(x - reach, pw), clamp((x + w + reach).ceil(), pw));
+    let (y0, y1) = (clamp(y - reach, ph), clamp((y + h + reach).ceil(), ph));
+    let data = pm.data_mut();
+    for py in y0..y1 {
+        let dy = (py as f32 + 0.5 - cy).abs() - inner_h;
+        for px in x0..x1 {
+            let dx = (px as f32 + 0.5 - cx).abs() - inner_w;
+            let distance = if dx > 0.0 && dy > 0.0 {
+                (dx * dx + dy * dy).sqrt()
+            } else {
+                dx.max(dy)
+            } - radius;
+            if distance >= reach {
+                continue;
+            }
+            let fade = 1.0 - distance.max(0.0) / reach;
+            let alpha = PEAK * fade * fade;
+            let a = &mut data[(py * pw + px) * 4 + 3];
+            *a = (*a as f32 + (255.0 - *a as f32) * alpha).round() as u8;
+        }
     }
 }
 
@@ -632,6 +688,30 @@ mod tests {
             assert_eq!(l.stroke_at(-500), STROKE_MIN);
             assert_eq!(l.stroke_at(99_999), STROKE_MAX);
         }
+    }
+
+    #[test]
+    fn cached_bar_matches_a_fresh_render_after_moving_and_state_changes() {
+        let mut cache = ToolbarCache::default();
+        let mut st = state(Rect::new(500, 100, 600, 300), 1.0);
+        let mut check = |st: &ToolbarState<'static>, hovered| {
+            let layout = ToolbarLayout::new(st);
+            let fresh = layout.render(st, hovered).unwrap();
+            let (cached, x, y) = cache.render(&layout, st, hovered).unwrap();
+            assert!(cached.data() == fresh.data());
+            assert_eq!((x, y), layout.origin(st.scale));
+        };
+        check(&st, None);
+        st.selection.x += 37;
+        check(&st, None);
+        // 选区移到底部，副条翻到上方
+        st.selection.y = 560;
+        check(&st, None);
+        check(&st, Some(3));
+        st.stroke_width = 9.0;
+        check(&st, Some(3));
+        st.can_undo = true;
+        check(&st, None);
     }
 
     #[test]

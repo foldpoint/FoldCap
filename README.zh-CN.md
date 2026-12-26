@@ -41,7 +41,7 @@
 |---|---|---|---|---|
 | **开源协议** | 闭源付费 | 多为 **GPLv3** | 内部私有 | **Apache-2.0（宽松许可 + 专利授权）** |
 | **目标平台** | 多为单平台 | Flameshot: Win/Mac/Linux；Snow Shot: Win/macOS 15+ | 各端割裂维护 | **macOS 12.3+、Windows 7–11（x64/x86）、Linux** |
-| **运行依赖** | 原生 App | Qt / WebView 运行时 | 依赖浏览器内核 | **单二进制（macOS arm64 仅 1.8 MB，0 第三方动态库）** |
+| **运行依赖** | 原生 App | Qt / WebView 运行时 | 依赖浏览器内核 | **单二进制（macOS arm64 仅 2.8 MB，0 第三方动态库）** |
 | **宿主 Sidecar 契约** | 多无统一协议 | 有限 CLI | 需自行封装 | **版本化 JSON（`schema_version: 1`）+ 明确退出码（`0/1/2/10/11`）** |
 | **AI MCP 支持** | 少见 | Snow Shot 已支持 MCP | 无 | **内置 stdio MCP Server（默认禁写盘，支持 `--interactive-only` 隐私模式）** |
 
@@ -236,14 +236,15 @@ out, err := cmd.Output()
 
 | 指标 | 实测值 | 测试方式与说明 |
 |---|---|---|
-| macOS arm64 Release 体积 | **1.8 MB** | `ls -lh target/release/foldcap`（`strip=true`、`lto=true`、`opt-level="z"`） |
+| macOS arm64 Release 体积 | **2.8 MB** | `ls -lh target/release/foldcap`（`strip=true`、`lto=true`、`opt-level="z"`，绘制相关代码为 `3`） |
 | macOS 动态库依赖 | **0 第三方 dylib** | `otool -L` 仅依赖系统框架（Linux 需系统 X11/PipeWire 库） |
 | 3K Retina 无头抓取 + PNG | **~99 ms** | `foldcap capture --json`（`grab ~77 ms` + `encode ~22 ms`） |
+| 拖拽时的遮罩单帧耗时（3024×1964） | 移动或拉伸选区 **~2 ms**，已有 10 个标注时绘制 **~5–6 ms** | Apple M4 Pro 上的合成画面实测，含绘制与提交；120 Hz 的预算为 8.3 ms |
 | MCP `capture_screen`（1280px JPEG） | **~109 ms** | `grab ~42 ms` + 缩放 JPEG 编码（约 29 KB） |
 | 窗口列表枚举（`windows`） | **~35 ms** | 冷进程端到端（`CGWindowListCopyWindowInfo`） |
 | 遮罩中文提示（16 px） | **加载 0.034 ms，首绘 0.218 ms** | 首绘时进程峰值 RSS **10.39 MiB**。原实现加载 262.32 ms，首绘 0.139 ms，峰值 313.06 MiB |
 
-运行 `cargo run --release --example text_bench -- sample.png`，无需录屏权限。以上为 macOS arm64 上 5 个新进程的中位数，使用 `Hiragino Sans GB.ttc`，未清理系统文件缓存。空串测量触发加载，随后绘制一行中文提示。RSS 在加载前、加载后、首绘后分别为 9.33、9.56、10.39 MiB。示例只在 macOS 采集 RSS，首绘后才生成对比图。主程序从 1,864,000 增至 1,864,128 字节。
+运行 `cargo run --release --example text_bench -- sample.png`，无需录屏权限。以上为 macOS arm64 上 5 个新进程的中位数，使用 `Hiragino Sans GB.ttc`，未清理系统文件缓存。空串测量触发加载，随后绘制一行中文提示。RSS 在加载前、加载后、首绘后分别为 9.33、9.56、10.39 MiB。示例只在 macOS 采集 RSS，首绘后才生成对比图。
 
 ### 已知限制（`v0.1.0-alpha.1`）
 

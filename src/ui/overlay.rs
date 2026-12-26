@@ -1,12 +1,10 @@
 use std::collections::HashMap;
-use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use image::RgbaImage;
-use softbuffer::{Context, Surface};
 use tiny_skia::{Color, FillRule, Paint, Pixmap, Rect as SkRect, Stroke, Transform};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
@@ -16,8 +14,9 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window, WindowAttributes, WindowId, WindowLevel};
 
 use crate::core::annotate::{
-    Annotation, AnnotationStack, RgbaColor, ToolKind, apply_mosaic, draw_multiline_text_annotation,
-    draw_vector_annotations, measure_multiline_text, render_annotations_onto_image,
+    Annotation, AnnotationStack, RgbaColor, ToolKind, apply_mosaic_xrgb,
+    draw_multiline_text_annotation, draw_vector_annotations, measure_multiline_text,
+    render_annotations_onto_image,
 };
 use crate::core::beautify::{BeautifyPreset, rounded_rect_path};
 use crate::core::capture::{
@@ -30,7 +29,10 @@ use crate::core::geometry::{
 };
 use crate::core::text::{draw_text, measure_text};
 use crate::platform;
-use crate::ui::toolbar::{STROKE_MAX, STROKE_MIN, ToolbarAction, ToolbarLayout, ToolbarState};
+use crate::ui::surface::WindowSurface;
+use crate::ui::toolbar::{
+    STROKE_MAX, STROKE_MIN, ToolbarAction, ToolbarCache, ToolbarLayout, ToolbarState,
+};
 
 #[derive(Debug, Clone)]
 pub struct InteractiveOptions {
@@ -147,8 +149,7 @@ struct MonitorPane {
     monitor_index: usize,
     frozen: FrozenMonitor,
     window: Arc<Window>,
-    _context: Context<Arc<Window>>,
-    surface: Surface<Arc<Window>, Arc<Window>>,
+    surface: WindowSurface,
     surf_w: u32,
     surf_h: u32,
     scale: f32,
@@ -271,6 +272,7 @@ struct OverlayApp {
     modifiers: ModifiersState,
     last_click: Option<(Instant, Point, WindowId)>,
     hovered_toolbar_btn: Option<usize>,
+    toolbar_cache: ToolbarCache,
 
     outcome: Option<InteractiveOutcome>,
     error: Option<AppError>,
@@ -561,6 +563,15 @@ impl OverlayApp {
         event_loop.exit();
     }
 
+    /// 鼠标移动只影响所在屏幕；换屏或选区易主时，其他屏幕的旧高亮也要清掉。
+    fn redraw_after_move(&self, window_id: WindowId, affects_others: bool) {
+        if affects_others {
+            self.request_redraw_all();
+        } else if let Some(pane) = self.panes.get(&window_id) {
+            pane.window.request_redraw();
+        }
+    }
+
     fn request_redraw_all(&self) {
         for pane in self.panes.values() {
             pane.window.request_redraw();
@@ -666,14 +677,7 @@ impl OverlayApp {
             return;
         }
         pane.sync_buffers(size.width, size.height);
-        let (Some(nw), Some(nh)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
-        else {
-            return;
-        };
-        if pane.surface.resize(nw, nh).is_err() {
-            return;
-        }
-        let Ok(mut buffer) = pane.surface.buffer_mut() else {
+        let Some(mut buffer) = pane.surface.frame(size.width, size.height) else {
             return;
         };
 
@@ -722,51 +726,17 @@ impl OverlayApp {
 
             // 3. 选区内马赛克（与导出使用完全相同的 block_size）、矢量标注与文字编辑框
             if active_owner == Some(window_id) && rw > 0 && rh > 0 {
-                let has_mosaic = all_annotations
-                    .iter()
-                    .any(|a| matches!(a, Annotation::Mosaic { .. }));
-                if has_mosaic {
-                    let mut sub = RgbaImage::new(clamped.width, clamped.height);
-                    for py in 0..rh {
-                        for px in 0..rw {
-                            let c = buffer[(y0 + py) * w + (x0 + px)];
-                            sub.put_pixel(
-                                px as u32,
-                                py as u32,
-                                image::Rgba([
-                                    ((c >> 16) & 0xff) as u8,
-                                    ((c >> 8) & 0xff) as u8,
-                                    (c & 0xff) as u8,
-                                    255,
-                                ]),
-                            );
-                        }
-                    }
-                    for a in &all_annotations {
-                        if let Annotation::Mosaic {
-                            x0: mx0,
-                            y0: my0,
-                            x1: mx1,
-                            y1: my1,
-                            block_size,
-                        } = a
-                        {
-                            apply_mosaic(
-                                &mut sub,
-                                mx0.round() as i32,
-                                my0.round() as i32,
-                                mx1.round() as i32,
-                                my1.round() as i32,
-                                *block_size,
-                            );
-                        }
-                    }
-                    for py in 0..rh {
-                        for px in 0..rw {
-                            let p = sub.get_pixel(px as u32, py as u32).0;
-                            buffer[(y0 + py) * w + (x0 + px)] =
-                                ((p[0] as u32) << 16) | ((p[1] as u32) << 8) | p[2] as u32;
-                        }
+                for a in &all_annotations {
+                    if let Annotation::Mosaic {
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        block_size,
+                    } = a
+                    {
+                        let corners = [x0, y0, x1, y1].map(|v| v.round() as i32);
+                        apply_mosaic_xrgb(&mut buffer, w, clamped, corners, *block_size);
                     }
                 }
 
@@ -922,8 +892,8 @@ impl OverlayApp {
 
         // 8. 悬浮功能条与按钮提示
         if let Some((layout, state)) = toolbar_info {
-            if let Some((pm, x, y)) = layout.render(&state, hovered_btn) {
-                blit_pixmap(&mut buffer, w, h, &pm, x, y);
+            if let Some((pm, x, y)) = self.toolbar_cache.render(&layout, &state, hovered_btn) {
+                blit_pixmap(&mut buffer, w, h, pm, x, y);
             }
             if let Some(idx) = hovered_btn
                 && let Some((x, y)) = layout.tooltip_origin(idx, &state)
@@ -933,7 +903,7 @@ impl OverlayApp {
             }
         }
 
-        if buffer.present().is_err() {
+        if !buffer.present() {
             return;
         }
         if self.overlay_ready_ms == 0 {
@@ -1027,15 +997,7 @@ impl ApplicationHandler for OverlayApp {
             window.set_ime_allowed(false);
             window.set_cursor(CursorIcon::Crosshair);
 
-            let context = match Context::new(window.clone()) {
-                Ok(c) => c,
-                Err(err) => {
-                    self.error = Some(AppError::capture(format!("初始化绘图上下文失败: {err}")));
-                    event_loop.exit();
-                    return;
-                }
-            };
-            let surface = match Surface::new(&context, window.clone()) {
+            let surface = match WindowSurface::new(&window) {
                 Ok(s) => s,
                 Err(err) => {
                     self.error = Some(AppError::capture(format!("创建帧缓冲失败: {err}")));
@@ -1055,7 +1017,6 @@ impl ApplicationHandler for OverlayApp {
                 monitor_index: frozen.info.index,
                 frozen,
                 window,
-                _context: context,
                 surface,
                 surf_w: 0,
                 surf_h: 0,
@@ -1132,8 +1093,9 @@ impl ApplicationHandler for OverlayApp {
                     x: position.x.round() as i32,
                     y: position.y.round() as i32,
                 };
-                self.cursor_window = Some(window_id);
+                let entered = self.cursor_window.replace(window_id) != Some(window_id);
                 self.cursor_pos = pt;
+                let prev_owner = self.owner;
 
                 if let Some(drag) = self.drag.as_mut() {
                     if let Some(pane) = self.panes.get(&window_id) {
@@ -1206,13 +1168,13 @@ impl ApplicationHandler for OverlayApp {
                             }
                         }
                     }
-                    self.request_redraw_all();
+                    self.redraw_after_move(window_id, entered || self.owner != prev_owner);
                     return;
                 }
 
                 if self.owner.is_none() {
                     self.refresh_hover_snap(window_id, pt, false);
-                    self.request_redraw_all();
+                    self.redraw_after_move(window_id, entered);
                     return;
                 }
 
@@ -1764,6 +1726,7 @@ pub fn run_interactive_capture(
         modifiers: ModifiersState::empty(),
         last_click: None,
         hovered_toolbar_btn: None,
+        toolbar_cache: ToolbarCache::default(),
         outcome: None,
         error: None,
     };
