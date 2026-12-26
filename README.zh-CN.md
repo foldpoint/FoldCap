@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/readme-banner.jpg" alt="FoldCap — Native Cross-Platform Screenshot Engine by Foldpoint" width="100%" />
+<img src="https://cdn.jsdelivr.net/gh/foldpoint/FoldCap@dbe0dd894fd00ad645c32ff4f455154c7d961d84/assets/readme-banner.jpg" alt="FoldCap — Native Cross-Platform Screenshot Engine by Foldpoint" width="100%" />
 
 <br />
 
