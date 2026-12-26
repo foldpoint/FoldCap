@@ -537,10 +537,10 @@ pub fn encode_image(
             // 直接把 RGBA 切片转紧致 RGB，省掉额外整图克隆
             let raw = img.as_raw();
             let mut rgb = Vec::with_capacity((img.width() as usize) * (img.height() as usize) * 3);
-            for chunk in raw.chunks_exact(4) {
-                rgb.push(chunk[0]);
-                rgb.push(chunk[1]);
-                rgb.push(chunk[2]);
+            for &[r, g, b, _] in raw.as_chunks::<4>().0 {
+                rgb.push(r);
+                rgb.push(g);
+                rgb.push(b);
             }
             let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(
                 &mut cursor,

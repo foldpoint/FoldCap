@@ -611,7 +611,15 @@ mod tests {
 
         let base = RgbaImage::from_pixel(100, 100, Rgba([255, 255, 255, 255]));
         let rendered = render_annotations_onto_image(&base, &stack.items, 1.0, 1.0);
-        assert_ne!(rendered.get_pixel(40, 40), &Rgba([255, 255, 255, 255]));
+        // 不同平台字体字形中心落点不同，按圆形徽章区域内非白色像素总量断言渲染生效。
+        let changed = rendered
+            .pixels()
+            .filter(|p| p.0 != [255, 255, 255, 255])
+            .count();
+        assert!(
+            changed > 200,
+            "expected rendered step badge pixels, got {changed}"
+        );
     }
 
     #[test]
