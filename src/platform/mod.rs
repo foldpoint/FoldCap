@@ -38,6 +38,21 @@ pub fn disable_stdio_inheritance() {
     windows::disable_stdio_inheritance();
 }
 
+#[cfg(target_os = "macos")]
+pub use macos::{request_accessibility, request_screen_recording};
+
+/// 创建截图遮罩与钉图使用的事件循环。
+pub fn event_loop() -> Result<winit::event_loop::EventLoop<()>, winit::error::EventLoopError> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::event_loop()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        winit::event_loop::EventLoop::new()
+    }
+}
+
 /// 查询当前系统的截屏与无障碍（控件吸边）权限状态。
 pub fn check_permissions() -> PermissionStatus {
     #[cfg(target_os = "macos")]

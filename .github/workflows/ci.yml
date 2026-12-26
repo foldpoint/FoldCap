@@ -23,16 +23,29 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --all-targets
-      - name: Build release binary (with remapped paths)
-        run: |
-          export RUSTFLAGS="--remap-path-prefix=$HOME=/builder --remap-path-prefix=$PWD=/foldcap"
-          cargo build --release
+      - name: Build and package FoldCap.app (ad-hoc signed, remapped paths)
+        run: ./scripts/package-macos.sh
       - name: Verify no absolute home path or username leaks in release binary
         run: |
           if strings target/release/foldcap | grep -E "/Users/|/home/|$(whoami)"; then
             echo "Found leaked local path or username in binary"
             exit 1
           fi
+      - name: Smoke test the menu bar app
+        run: |
+          dist/FoldCap.app/Contents/MacOS/foldcap &
+          app_pid=$!
+          sleep 5
+          kill -0 "$app_pid"
+          kill "$app_pid"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: foldcap-macos-arm64
+          path: |
+            dist/*.dmg
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 5
 
   windows:
     name: Windows (${{ matrix.label }})

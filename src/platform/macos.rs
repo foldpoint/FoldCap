@@ -3,12 +3,15 @@ use std::ptr;
 
 use objc2_app_kit::{NSView, NSWindowCollectionBehavior};
 use objc2_core_foundation::{
-    CFDictionary, CFNumber, CFNumberType, CFString, CGPoint, CGRect, CGSize,
+    CFBoolean, CFDictionary, CFNumber, CFNumberType, CFString, CGPoint, CGRect, CGSize,
 };
 use objc2_core_graphics::{
     CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListOption,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use winit::error::EventLoopError;
+use winit::event_loop::EventLoop;
+use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
 use winit::window::Window;
 
 use crate::core::capture::WindowInfo;
@@ -21,11 +24,14 @@ use super::{ControlHit, PermissionStatus};
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> u8;
+    fn AXIsProcessTrustedWithOptions(options: *const c_void) -> u8;
+    static kAXTrustedCheckOptionPrompt: &'static CFString;
     fn AXUIElementCreateApplication(pid: i32) -> *const c_void;
     fn AXUIElementSetMessagingTimeout(element: *const c_void, timeout_in_seconds: f32) -> i32;
     fn AXUIElementCopyElementAtPosition(
@@ -75,6 +81,28 @@ impl Drop for OwnedCf {
             unsafe { CFRelease(self.0) };
         }
     }
+}
+
+/// 请求录屏权限；首次调用会弹出系统授权提示，并把当前应用加入授权列表。
+pub fn request_screen_recording() -> bool {
+    unsafe { CGRequestScreenCaptureAccess() }
+}
+
+/// 请求辅助功能权限，同时把当前应用加入授权列表。
+pub fn request_accessibility() -> bool {
+    // SAFETY: 系统导出的常量键；字典在调用期间存活。
+    unsafe {
+        let options =
+            CFDictionary::from_slices(&[kAXTrustedCheckOptionPrompt], &[CFBoolean::new(true)]);
+        AXIsProcessTrustedWithOptions(ptr::from_ref(&*options).cast()) != 0
+    }
+}
+
+/// 截图遮罩与钉图不占用程序坞，也不出现在应用切换器里。
+pub fn event_loop() -> Result<EventLoop<()>, EventLoopError> {
+    EventLoop::builder()
+        .with_activation_policy(ActivationPolicy::Accessory)
+        .build()
 }
 
 pub fn check_permissions() -> PermissionStatus {
