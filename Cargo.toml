@@ -16,11 +16,12 @@ default = []
 win7 = ["dep:thunk-rs"]
 
 [dependencies]
+ab_glyph = "0.2.33"
 arboard = "3.7"
 base64 = "0.23"
 clap = { version = "4.6", features = ["derive"] }
-fontdue = "0.9"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+memmap2 = "0.9.12"
 raw-window-handle = "0.6"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
