@@ -7,6 +7,7 @@ use crate::core::annotate::draw_arrow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconKind {
+    Select,
     Rect,
     Ellipse,
     Arrow,
@@ -37,6 +38,21 @@ pub fn draw_icon(pixmap: &mut Pixmap, kind: IconKind, cx: f32, cy: f32, size: f3
     };
 
     match kind {
+        IconKind::Select => {
+            // 鼠标指针轮廓
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx - r * 0.6, cy - r * 0.95);
+            pb.line_to(cx - r * 0.6, cy + r * 0.62);
+            pb.line_to(cx - r * 0.18, cy + r * 0.24);
+            pb.line_to(cx + r * 0.12, cy + r * 0.95);
+            pb.line_to(cx + r * 0.42, cy + r * 0.82);
+            pb.line_to(cx + r * 0.12, cy + r * 0.14);
+            pb.line_to(cx + r * 0.7, cy + r * 0.14);
+            pb.close();
+            if let Some(path) = pb.finish() {
+                pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
+        }
         IconKind::Rect => {
             if let Some(rect) = SkRect::from_xywh(cx - r, cy - r * 0.78, r * 2.0, r * 1.56) {
                 let path = PathBuilder::from_rect(rect);

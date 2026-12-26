@@ -3,16 +3,13 @@
 
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
-use crate::core::annotate::{RgbaColor, ToolKind};
+use crate::core::annotate::{RgbaColor, SIZE_MAX, SIZE_MIN, ToolKind};
 use crate::core::beautify::{BeautifyPreset, rounded_rect_path};
 use crate::core::geometry::Rect;
 use crate::core::text::{draw_text, measure_text};
 use crate::ui::icons::{IconKind, draw_icon};
 
 const LABEL_PX: f32 = 13.0;
-/// 线条粗细的可调范围（滑块与 `[` `]` 快捷键共用）。
-pub const STROKE_MIN: f32 = 2.0;
-pub const STROKE_MAX: f32 = 12.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolbarAction {
@@ -71,7 +68,8 @@ pub struct ToolbarLayout {
     bounds: Rect,
 }
 
-const TOOLS: [(ToolKind, IconKind, &str); 7] = [
+const TOOLS: [(ToolKind, IconKind, &str); 8] = [
+    (ToolKind::Select, IconKind::Select, "选择与移动 [V]"),
     (ToolKind::Rect, IconKind::Rect, "矩形 [1]"),
     (ToolKind::Ellipse, IconKind::Ellipse, "椭圆 [2]"),
     (ToolKind::Arrow, IconKind::Arrow, "箭头 [3]"),
@@ -211,7 +209,7 @@ impl ToolbarLayout {
         items.push(ToolbarItem {
             rect: stroke_rect,
             action: ToolbarAction::DragStroke,
-            tooltip: "线条粗细，左右拖动或按 [ 和 ]",
+            tooltip: "粗细与大小，左右拖动或按 [ 和 ]",
             content: ItemContent::StrokeSlider,
         });
         sx += stroke_w + row_gap;
@@ -247,9 +245,9 @@ impl ToolbarLayout {
     /// 滑轨横坐标对应的线条粗细，取整并限制在可调范围内。
     pub fn stroke_at(&self, x: i32) -> f32 {
         let t = (x - self.stroke_track.x) as f32 / self.stroke_track.width.max(1) as f32;
-        (STROKE_MIN + t * (STROKE_MAX - STROKE_MIN))
+        (SIZE_MIN + t * (SIZE_MAX - SIZE_MIN))
             .round()
-            .clamp(STROKE_MIN, STROKE_MAX)
+            .clamp(SIZE_MIN, SIZE_MAX)
     }
 
     /// 提示气泡的左上角：优先放整块功能条下方，放不下则放上方，不遮挡副条。
@@ -511,7 +509,7 @@ fn draw_stroke_slider(
 ) {
     let cy = y + h * 0.5;
     let (thin, thick) = (1.0 * s, 4.5 * s);
-    let t = ((value - STROKE_MIN) / (STROKE_MAX - STROKE_MIN)).clamp(0.0, 1.0);
+    let t = ((value - SIZE_MIN) / (SIZE_MAX - SIZE_MIN)).clamp(0.0, 1.0);
     let wedge = |t: f32| {
         let half = thin + (thick - thin) * t;
         let mut pb = PathBuilder::new();
@@ -681,12 +679,12 @@ mod tests {
         for scale in [1.0, 1.25, 2.0] {
             let l = ToolbarLayout::new(&state(Rect::new(500, 100, 600, 300), scale));
             let track = l.stroke_track;
-            assert_eq!(l.stroke_at(track.x), STROKE_MIN);
-            assert_eq!(l.stroke_at(track.right()), STROKE_MAX);
+            assert_eq!(l.stroke_at(track.x), SIZE_MIN);
+            assert_eq!(l.stroke_at(track.right()), SIZE_MAX);
             assert_eq!(l.stroke_at(track.x + track.width as i32 / 2), 7.0);
             // 拖出滑轨两端时停在端点
-            assert_eq!(l.stroke_at(-500), STROKE_MIN);
-            assert_eq!(l.stroke_at(99_999), STROKE_MAX);
+            assert_eq!(l.stroke_at(-500), SIZE_MIN);
+            assert_eq!(l.stroke_at(99_999), SIZE_MAX);
         }
     }
 
