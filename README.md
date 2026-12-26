@@ -222,7 +222,7 @@ Mount the exact same binary over stdio in Claude Desktop, Cursor, T3 Code, or cu
 +-------------------------+-------------------------+--------------------+
 | Interactive Overlay/Pin | Host Sidecar Protocol   | AI MCP Server      |
 | winit + softbuffer      | schema_version: 1       | JSON-RPC 2.0 stdio |
-| tiny-skia + fontdue IME | Exit codes 0/1/2/10/11  | 6 Tools + Guard    |
+| tiny-skia + ab_glyph    | Exit codes 0/1/2/10/11  | 6 Tools + Guard    |
 +-------------------------+-------------------------+--------------------+
 | Platform & Core Layer                                                  |
 | · Capture: xcap 0.11 (macOS CG / Win32 GDI / Linux X11 & PipeWire)     |
@@ -241,11 +241,13 @@ Mount the exact same binary over stdio in Claude Desktop, Cursor, T3 Code, or cu
 | 3K Retina headless grab + PNG | **~99 ms** | `foldcap capture --json` (`grab ~77 ms` + `encode ~22 ms`) |
 | MCP `capture_screen` (1280px JPEG) | **~109 ms** | `grab ~42 ms` + resize & JPEG encode (~29 KB) |
 | Native window list (`windows`) | **~35 ms** | Cold process end-to-end (`CGWindowListCopyWindowInfo`) |
-| First-frame overlay CJK font load | **~250–280 ms / ~300 MB RSS** | Synchronously parses full system CJK font (`PingFang.ttc`) on startup; on-demand loading is scheduled for `v0.1.0` |
+| Overlay CJK hint (16 px) | **0.034 ms load, 0.218 ms first draw** | **10.39 MiB** peak process RSS through first draw. Previously 262.32 ms load, 0.139 ms first draw and 313.06 MiB peak |
+
+Run `cargo run --release --example text_bench -- sample.png` without screen recording access. Text results are medians of five fresh macOS arm64 processes using `Hiragino Sans GB.ttc` without flushing the OS file cache. Measuring an empty string initializes the font, then the example draws one line. Process RSS before loading, after loading and after drawing was 9.33, 9.56 and 10.39 MiB. The example measures RSS on macOS only and saves the sample after profiling. The release binary grew from 1,864,000 to 1,864,128 bytes.
 
 ### Known Limitations (`v0.1.0-alpha.1`)
 
-1. **First-frame CJK font overhead**: Loading the full system CJK font synchronously adds ~250–280 ms startup latency and ~300 MB peak RSS; `v0.1.0` will switch to lazy/subset font loading.
+1. **Font memory and latency**: The read-only mapping still needs a contiguous virtual address range the size of the font file on 32-bit systems. Each glyph is rasterized synchronously at first use per size. The cache holds up to 1,024 glyphs and 2 MiB of coverage data. Font timing and memory on Windows (including Win7 x86/x64) and Linux remain unmeasured.
 2. **Overlay architecture**: `src/ui/overlay.rs` currently redraws full surfaces per event; `v0.1.0` splits out a pure state machine with dirty-region caching and unit tests.
 3. **Coordinate spaces**: `list_windows` (logical points on macOS) and `capture_region` (monitor physical pixels) are not yet unified into one cross-display coordinate system.
 4. **Hardware QA coverage**: Windows 10/11, Windows 7 SP1 (`x64`/`i686`), and Linux X11 are covered by CI builds, unit tests, and PE static-import audits, with physical/VM interactive QA scheduled for `v0.1.0`.
@@ -282,7 +284,7 @@ cargo run --example pack_icons
 ## Roadmap
 
 - [x] **`v0.1.0-alpha.1`** · Core macOS capture & overlay loop (snapping, magnifier, vector/IME annotations, beautify, floating Pin), versioned Sidecar protocol & exit codes, hardened MCP server, Windows 7 `x64`/`i686` compatibility pipeline & CI PE import audit
-- [ ] **`v0.1.0`** · Pure overlay state machine + dirty-region caching, lazy font loading (eliminating 250 ms / 300 MB startup spike), async AX worker thread, unified coordinate space, Windows 10/11 & Win7 `x64`/`x86` physical/VM QA, Windows icon/manifest embedding
+- [ ] **`v0.1.0`** · Pure overlay state machine + dirty-region caching, async AX worker thread, unified coordinate space, Windows 10/11 & Win7 `x64`/`x86` physical/VM QA, Windows icon/manifest embedding
 - [ ] **`v0.2.0`** · Windows `IUIAutomation` control snapping, user configuration file, editable annotations & redo, Linux X11 interactive QA, official Rust MCP SDK adoption
 - [ ] **`v0.3.0`** · Background daemon mode with global hotkeys (single-instance + IPC) & scrolling long screenshots
 - [ ] **`v0.4.0`** · Optional system / offline OCR and lightweight screen recording / GIF export

@@ -222,7 +222,7 @@ out, err := cmd.Output()
 +-------------------------+-------------------------+--------------------+
 | 交互式原生覆盖窗 / 钉图  | 宿主 Sidecar 协议        | AI MCP Server      |
 | winit + softbuffer      | schema_version: 1       | JSON-RPC 2.0 stdio |
-| tiny-skia + fontdue IME | 退出码 0/1/2/10/11      | 6 Tools + 安全边界  |
+| tiny-skia + ab_glyph    | 退出码 0/1/2/10/11      | 6 Tools + 安全边界  |
 +-------------------------+-------------------------+--------------------+
 | 平台与核心层                                                            |
 | · 抓屏引擎：xcap 0.11（macOS CG / Win32 GDI / Linux X11·PipeWire）        |
@@ -241,11 +241,13 @@ out, err := cmd.Output()
 | 3K Retina 无头抓取 + PNG | **~99 ms** | `foldcap capture --json`（`grab ~77 ms` + `encode ~22 ms`） |
 | MCP `capture_screen`（1280px JPEG） | **~109 ms** | `grab ~42 ms` + 缩放 JPEG 编码（约 29 KB） |
 | 窗口列表枚举（`windows`） | **~35 ms** | 冷进程端到端（`CGWindowListCopyWindowInfo`） |
-| 交互遮罩首次中文字体加载 | **~250–280 ms / ~300 MB RSS** | 当前首帧同步解析完整系统 CJK 字体（`PingFang.ttc`），`v0.1.0` 改为按需加载 |
+| 遮罩中文提示（16 px） | **加载 0.034 ms，首绘 0.218 ms** | 首绘时进程峰值 RSS **10.39 MiB**。原实现加载 262.32 ms，首绘 0.139 ms，峰值 313.06 MiB |
+
+运行 `cargo run --release --example text_bench -- sample.png`，无需录屏权限。以上为 macOS arm64 上 5 个新进程的中位数，使用 `Hiragino Sans GB.ttc`，未清理系统文件缓存。空串测量触发加载，随后绘制一行中文提示。RSS 在加载前、加载后、首绘后分别为 9.33、9.56、10.39 MiB。示例只在 macOS 采集 RSS，首绘后才生成对比图。主程序从 1,864,000 增至 1,864,128 字节。
 
 ### 已知限制（`v0.1.0-alpha.1`）
 
-1. **首帧字体开销**：首次启动交互遮罩时同步加载完整系统 CJK 字体会带来 ~250–280 ms 启动耗时与 ~300 MB 瞬时内存，`v0.1.0` 将改为按需/子集加载。
+1. **字体与内存**：首次使用时只读映射系统字体，32 位进程仍需预留与文件等大的连续虚拟地址空间。首次绘制每个字号的字形时同步光栅化，最多缓存 1,024 个字形、2 MiB 覆盖率数据。Windows（含 Win7 x86/x64）和 Linux 的耗时与内存尚未实测。
 2. **交互模块重绘开销**：`src/ui/overlay.rs` 当前仍为单体实现且整屏重绘，`v0.1.0` 将拆出纯状态机、补充脏区重绘缓存与交互回归单测。
 3. **跨屏坐标系未统一**：`list_windows`（macOS 逻辑点）与 `capture_region`（目标显示器物理像素）尚未完全统一，将在 `v0.1.0` 统一协议坐标语义。
 4. **实机交互验收范围**：Windows 10/11、Windows 7 SP1（32/64 位）与 Linux X11 已覆盖 CI 编译、单测与 PE 静态导入审计，实体机 / 虚拟机交互验收排入 `v0.1.0`。
@@ -282,7 +284,7 @@ cargo run --example pack_icons
 ## 路线图
 
 - [x] **`v0.1.0-alpha.1`** · macOS 核心原型闭环（抓屏、交互遮罩、矢量与中文 IME 标注、圆角美化、悬浮钉图）、版本化 Sidecar 协议与退出码、安全加固 MCP Server、Windows 7 `x64`/`i686` 兼容构建线与 CI PE 静态导入审计
-- [ ] **`v0.1.0`** · 拆分 `overlay.rs` 纯状态机与脏区重绘、消除首帧字体 250ms/300MB 开销、异步 AX 控件查询、统一跨屏坐标系、Windows 10/11 & Win7 32/64 位实机/VM 交互验收与图标/清单嵌入
+- [ ] **`v0.1.0`** · 拆分 `overlay.rs` 纯状态机与脏区重绘、异步 AX 控件查询、统一跨屏坐标系、Windows 10/11 & Win7 32/64 位实机/VM 交互验收与图标/清单嵌入
 - [ ] **`v0.2.0`** · Windows `IUIAutomation` 控件吸边、用户配置文件、标注二次编辑与重做、Linux X11 实机验收、MCP 接入官方 Rust SDK
 - [ ] **`v0.3.0`** · 全局快捷键后台常驻模式（单实例 + IPC）与滚动长截图
 - [ ] **`v0.4.0`** · 可选系统 OCR / 离线 OCR 与轻量化录屏 / GIF 导出
