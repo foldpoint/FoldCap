@@ -30,7 +30,7 @@ use crate::core::geometry::{
 };
 use crate::core::text::{draw_text, measure_text};
 use crate::platform;
-use crate::ui::icons::{IconKind, draw_icon};
+use crate::ui::toolbar::{STROKE_MAX, STROKE_MIN, ToolbarAction, ToolbarLayout, ToolbarState};
 
 #[derive(Debug, Clone)]
 pub struct InteractiveOptions {
@@ -85,25 +85,6 @@ pub enum InteractiveOutcome {
     Cancelled,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ToolbarAction {
-    Tool(ToolKind),
-    CycleColor,
-    ToggleBeautify,
-    Pin,
-    Undo,
-    Cancel,
-    Confirm,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct ToolbarButton {
-    rect: Rect,
-    icon: IconKind,
-    action: ToolbarAction,
-    tooltip: &'static str,
-}
-
 #[derive(Debug, Clone)]
 struct TextEditState {
     x: f32,
@@ -142,6 +123,11 @@ enum DragMode {
         window_id: WindowId,
         points: Vec<(f32, f32)>,
     },
+    /// 拖动功能条上的粗细滑块；保留按下时的布局用于换算。
+    StrokeWidth {
+        window_id: WindowId,
+        toolbar: ToolbarLayout,
+    },
 }
 
 impl DragMode {
@@ -151,7 +137,8 @@ impl DragMode {
             | Self::MoveSelection { window_id, .. }
             | Self::ResizeSelection { window_id, .. }
             | Self::DrawShape { window_id, .. }
-            | Self::DrawBrush { window_id, .. } => *window_id,
+            | Self::DrawBrush { window_id, .. }
+            | Self::StrokeWidth { window_id, .. } => *window_id,
         }
     }
 }
@@ -355,121 +342,34 @@ impl OverlayApp {
         );
     }
 
-    fn build_toolbar(&self, pane: &MonitorPane, sel: Rect) -> (Rect, Vec<ToolbarButton>) {
-        let s = pane.scale.max(1.0);
-        let btn_size = (32.0 * s).round() as i32;
-        let gap = (4.0 * s).round() as i32;
-        let pad_x = (10.0 * s).round() as i32;
-        let bar_h = (44.0 * s).round() as i32;
-        let sep_w = (9.0 * s).round() as i32;
-
-        let specs: &[(Option<ToolbarAction>, Option<IconKind>, &'static str)] = &[
-            (
-                Some(ToolbarAction::Tool(ToolKind::Rect)),
-                Some(IconKind::Rect),
-                "矩形 [1]",
-            ),
-            (
-                Some(ToolbarAction::Tool(ToolKind::Ellipse)),
-                Some(IconKind::Ellipse),
-                "椭圆 [2]",
-            ),
-            (
-                Some(ToolbarAction::Tool(ToolKind::Arrow)),
-                Some(IconKind::Arrow),
-                "箭头 [3]",
-            ),
-            (
-                Some(ToolbarAction::Tool(ToolKind::Brush)),
-                Some(IconKind::Brush),
-                "画笔 [4]",
-            ),
-            (
-                Some(ToolbarAction::Tool(ToolKind::Mosaic)),
-                Some(IconKind::Mosaic),
-                "马赛克 [5]",
-            ),
-            (
-                Some(ToolbarAction::Tool(ToolKind::StepBadge)),
-                Some(IconKind::StepBadge),
-                "步骤序号 [6]",
-            ),
-            (
-                Some(ToolbarAction::Tool(ToolKind::Text)),
-                Some(IconKind::Text),
-                "文字 [T/7]",
-            ),
-            (None, None, ""),
-            (
-                Some(ToolbarAction::CycleColor),
-                Some(IconKind::ColorDot),
-                "颜色 [R]",
-            ),
-            (
-                Some(ToolbarAction::ToggleBeautify),
-                Some(IconKind::Beautify),
-                "圆角阴影美化 [P]",
-            ),
-            (
-                Some(ToolbarAction::Pin),
-                Some(IconKind::Pin),
-                "悬浮钉图 [F]",
-            ),
-            (Some(ToolbarAction::Undo), Some(IconKind::Undo), "撤销 [Z]"),
-            (None, None, ""),
-            (
-                Some(ToolbarAction::Cancel),
-                Some(IconKind::Cancel),
-                "取消 [Esc]",
-            ),
-            (
-                Some(ToolbarAction::Confirm),
-                Some(IconKind::Confirm),
-                "确认并复制 [Enter]",
-            ),
-        ];
-
-        let mut total_w = pad_x * 2;
-        for (idx, (act, _, _)) in specs.iter().enumerate() {
-            if idx > 0 {
-                total_w += gap;
-            }
-            total_w += if act.is_some() { btn_size } else { sep_w };
+    fn toolbar_state(&self, pane: &MonitorPane, sel: Rect) -> ToolbarState<'static> {
+        let img = map_rect_to_image(
+            sel.clamp_to(pane.surf_w, pane.surf_h),
+            pane.surf_w,
+            pane.surf_h,
+            pane.frozen.image.width(),
+            pane.frozen.image.height(),
+        );
+        ToolbarState {
+            scale: pane.scale,
+            surface: (pane.surf_w, pane.surf_h),
+            selection: sel,
+            image_size: (img.width, img.height),
+            tool: self.tool,
+            palette: &PALETTE,
+            color_idx: self.color_idx,
+            stroke_width: self.stroke_width,
+            beautify: self.beautify_enabled.then_some(self.beautify_preset),
+            can_undo: !self.annotations.is_empty(),
         }
+    }
 
-        let margin = (10.0 * s).round() as i32;
-        let sw = pane.surf_w as i32;
-        let sh = pane.surf_h as i32;
-        let bar_x = (sel.right() - total_w).clamp(margin, (sw - total_w - margin).max(margin));
-        let bar_y = if sel.bottom() + margin + bar_h <= sh {
-            sel.bottom() + margin
-        } else if sel.y - margin - bar_h >= 0 {
-            sel.y - margin - bar_h
-        } else {
-            (sel.bottom() - bar_h - margin).clamp(margin, (sh - bar_h - margin).max(margin))
-        };
-
-        let bar_rect = Rect::new(bar_x, bar_y, total_w as u32, bar_h as u32);
-        let btn_y = bar_y + (bar_h - btn_size) / 2;
-        let mut cursor_x = bar_x + pad_x;
-        let mut buttons = Vec::new();
-        for (idx, &(act, icon, tooltip)) in specs.iter().enumerate() {
-            if idx > 0 {
-                cursor_x += gap;
-            }
-            if let (Some(action), Some(icon_kind)) = (act, icon) {
-                buttons.push(ToolbarButton {
-                    rect: Rect::new(cursor_x, btn_y, btn_size as u32, btn_size as u32),
-                    icon: icon_kind,
-                    action,
-                    tooltip,
-                });
-                cursor_x += btn_size;
-            } else {
-                cursor_x += sep_w;
-            }
-        }
-        (bar_rect, buttons)
+    /// 正在框选或拉伸选区时收起功能条，避免它跟着选区跳动。
+    fn toolbar_visible(&self) -> bool {
+        !matches!(
+            self.drag,
+            Some(DragMode::NewSelection { moved: true, .. } | DragMode::ResizeSelection { .. })
+        )
     }
 
     fn draft_annotation(&self, scale: f32) -> Option<Annotation> {
@@ -733,11 +633,9 @@ impl OverlayApp {
         let hovered_ctrl = self.hovered_control.clone();
         let cursor_win = self.cursor_window;
         let cursor_pos = self.cursor_pos;
-        let tool = self.tool;
         let active_color = self.active_color();
         let beautify_enabled = self.beautify_enabled;
         let beautify_preset = self.beautify_preset;
-        let can_undo = !self.annotations.is_empty();
         let hovered_btn = self.hovered_toolbar_btn;
         let hint_text = self.options.hint.clone();
         let text_edit_snapshot = self.text_edit.clone();
@@ -748,8 +646,11 @@ impl OverlayApp {
             Some(DragMode::NewSelection { .. } | DragMode::ResizeSelection { .. })
         );
 
-        let toolbar_info = if active_owner == Some(window_id) {
-            sel.and_then(|r| self.panes.get(&window_id).map(|p| self.build_toolbar(p, r)))
+        let toolbar_info = if active_owner == Some(window_id) && self.toolbar_visible() {
+            sel.and_then(|r| {
+                let state = self.toolbar_state(self.panes.get(&window_id)?, r);
+                Some((ToolbarLayout::new(&state), state))
+            })
         } else {
             None
         };
@@ -966,15 +867,18 @@ impl OverlayApp {
             } else {
                 format!("{} × {}", clamped.width, clamped.height)
             };
-            draw_pill_badge(
-                &mut buffer,
-                w,
-                h,
-                &label,
-                clamped.x,
-                clamped.y - (32.0 * pane.scale).round() as i32,
-                pane.scale,
-            );
+            // 功能条可见时尺寸已在副条显示，不再重复画顶部标签
+            if toolbar_info.is_none() {
+                draw_pill_badge(
+                    &mut buffer,
+                    w,
+                    h,
+                    &label,
+                    clamped.x,
+                    clamped.y - (32.0 * pane.scale).round() as i32,
+                    pane.scale,
+                );
+            }
         }
 
         // 6. 顶部提示条
@@ -1014,21 +918,17 @@ impl OverlayApp {
             );
         }
 
-        // 8. 悬浮矢量工具条
-        if let Some((bar_rect, buttons)) = toolbar_info {
-            draw_toolbar(
-                &mut buffer,
-                w,
-                h,
-                bar_rect,
-                &buttons,
-                tool,
-                active_color,
-                beautify_enabled,
-                can_undo,
-                hovered_btn,
-                pane.scale,
-            );
+        // 8. 悬浮功能条与按钮提示
+        if let Some((layout, state)) = toolbar_info {
+            if let Some((pm, x, y)) = layout.render(&state, hovered_btn) {
+                blit_pixmap(&mut buffer, w, h, &pm, x, y);
+            }
+            if let Some(idx) = hovered_btn
+                && let Some((x, y)) = layout.tooltip_origin(idx, &state)
+            {
+                let tooltip = layout.items[idx].tooltip;
+                draw_pill_badge(&mut buffer, w, h, tooltip, x, y, pane.scale);
+            }
         }
 
         if buffer.present().is_ok() && self.overlay_ready_ms == 0 {
@@ -1240,6 +1140,9 @@ impl ApplicationHandler for OverlayApp {
                                 self.selection =
                                     Some(handle.apply_drag(*start_rect, dx, dy, sw, sh));
                             }
+                            DragMode::StrokeWidth { toolbar, .. } => {
+                                self.stroke_width = toolbar.stroke_at(pt.x);
+                            }
                             DragMode::DrawShape { current, .. } => {
                                 if let Some(sel) = self.selection {
                                     *current = (
@@ -1278,12 +1181,13 @@ impl ApplicationHandler for OverlayApp {
                 if self.owner == Some(window_id)
                     && let (Some(sel), Some(pane)) = (self.selection, self.panes.get(&window_id))
                 {
-                    let (_, buttons) = self.build_toolbar(pane, sel);
+                    let toolbar = ToolbarLayout::new(&self.toolbar_state(pane, sel));
                     let prev = self.hovered_toolbar_btn;
-                    self.hovered_toolbar_btn =
-                        buttons.iter().position(|b| b.rect.contains(pt.x, pt.y));
+                    self.hovered_toolbar_btn = toolbar.item_at(pt.x, pt.y);
                     let cursor = if self.hovered_toolbar_btn.is_some() {
                         CursorIcon::Pointer
+                    } else if toolbar.covers(pt.x, pt.y) {
+                        CursorIcon::Default
                     } else if self.tool == ToolKind::Text && sel.contains(pt.x, pt.y) {
                         CursorIcon::Text
                     } else if self.tool != ToolKind::Select && sel.contains(pt.x, pt.y) {
@@ -1339,10 +1243,18 @@ impl ApplicationHandler for OverlayApp {
                             && let (Some(sel), Some(pane)) =
                                 (self.selection, self.panes.get(&window_id))
                         {
-                            let (_, buttons) = self.build_toolbar(pane, sel);
-                            if let Some(btn) = buttons.iter().find(|b| b.rect.contains(pt.x, pt.y))
-                            {
-                                self.handle_toolbar_action(btn.action, event_loop);
+                            let toolbar = ToolbarLayout::new(&self.toolbar_state(pane, sel));
+                            if let Some(idx) = toolbar.item_at(pt.x, pt.y) {
+                                if toolbar.items[idx].action == ToolbarAction::DragStroke {
+                                    self.stroke_width = toolbar.stroke_at(pt.x);
+                                    self.drag = Some(DragMode::StrokeWidth { window_id, toolbar });
+                                    self.request_redraw_all();
+                                    return;
+                                }
+                                self.handle_toolbar_action(toolbar.items[idx].action, event_loop);
+                                return;
+                            }
+                            if toolbar.covers(pt.x, pt.y) {
                                 return;
                             }
                         }
@@ -1670,10 +1582,12 @@ impl ApplicationHandler for OverlayApp {
                                 self.request_redraw_all();
                             }
                             "[" => {
-                                self.stroke_width = (self.stroke_width - 1.0).max(2.0);
+                                self.stroke_width = (self.stroke_width - 1.0).max(STROKE_MIN);
+                                self.request_redraw_all();
                             }
                             "]" => {
-                                self.stroke_width = (self.stroke_width + 1.0).min(12.0);
+                                self.stroke_width = (self.stroke_width + 1.0).min(STROKE_MAX);
+                                self.request_redraw_all();
                             }
                             "z" if cmd || self.selection.is_some() => {
                                 self.annotations.undo();
@@ -1704,10 +1618,12 @@ impl OverlayApp {
     fn handle_toolbar_action(&mut self, action: ToolbarAction, event_loop: &ActiveEventLoop) {
         match action {
             ToolbarAction::Tool(t) => self.toggle_tool(t),
-            ToolbarAction::CycleColor => {
-                self.color_idx = (self.color_idx + 1) % PALETTE.len();
+            ToolbarAction::SetColor(idx) => {
+                self.color_idx = idx;
                 self.request_redraw_all();
             }
+            // 由鼠标按下分支直接进入拖动，不走单击动作
+            ToolbarAction::DragStroke => {}
             ToolbarAction::ToggleBeautify => {
                 if self.beautify_enabled {
                     self.beautify_preset = self.beautify_preset.next();
@@ -2130,128 +2046,5 @@ fn draw_magnifier(
             Color::from_rgba8(148, 163, 184, 255),
         );
         blit_pixmap(buf, bw, bh, &footer, bx + 2, by + 2 + grid_side);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_toolbar(
-    buf: &mut [u32],
-    bw: usize,
-    bh: usize,
-    bar_rect: Rect,
-    buttons: &[ToolbarButton],
-    active_tool: ToolKind,
-    active_color: RgbaColor,
-    beautify_enabled: bool,
-    can_undo: bool,
-    hovered_btn: Option<usize>,
-    scale: f32,
-) {
-    let Some(mut pm) = Pixmap::new(bar_rect.width, bar_rect.height) else {
-        return;
-    };
-
-    if let Some(path) = rounded_rect_path(
-        0.0,
-        0.0,
-        bar_rect.width as f32,
-        bar_rect.height as f32,
-        10.0 * scale,
-    ) {
-        let mut bg = Paint::default();
-        bg.set_color(Color::from_rgba8(15, 23, 42, 236));
-        bg.anti_alias = true;
-        pm.fill_path(&path, &bg, FillRule::Winding, Transform::identity(), None);
-
-        let mut border = Paint::default();
-        border.set_color(Color::from_rgba8(255, 255, 255, 42));
-        border.anti_alias = true;
-        pm.stroke_path(
-            &path,
-            &border,
-            &Stroke {
-                width: 1.0 * scale,
-                ..Stroke::default()
-            },
-            Transform::identity(),
-            None,
-        );
-    }
-
-    for (idx, btn) in buttons.iter().enumerate() {
-        let lx = (btn.rect.x - bar_rect.x) as f32;
-        let ly = (btn.rect.y - bar_rect.y) as f32;
-        let bw_f = btn.rect.width as f32;
-        let bh_f = btn.rect.height as f32;
-
-        let is_selected = match btn.action {
-            ToolbarAction::Tool(t) => t == active_tool,
-            ToolbarAction::ToggleBeautify => beautify_enabled,
-            _ => false,
-        };
-        let is_hovered = hovered_btn == Some(idx);
-
-        if (is_selected || is_hovered || btn.action == ToolbarAction::Confirm)
-            && let Some(rpath) = rounded_rect_path(lx, ly, bw_f, bh_f, 7.0 * scale)
-        {
-            let mut fill = Paint::default();
-            let c = if btn.action == ToolbarAction::Confirm {
-                if is_hovered {
-                    Color::from_rgba8(22, 163, 74, 255)
-                } else {
-                    Color::from_rgba8(34, 197, 94, 235)
-                }
-            } else if is_selected {
-                Color::from_rgba8(56, 189, 248, 72)
-            } else {
-                Color::from_rgba8(255, 255, 255, 34)
-            };
-            fill.set_color(c);
-            fill.anti_alias = true;
-            pm.fill_path(
-                &rpath,
-                &fill,
-                FillRule::Winding,
-                Transform::identity(),
-                None,
-            );
-        }
-
-        let icon_color = match btn.action {
-            ToolbarAction::CycleColor => active_color.to_skia(),
-            ToolbarAction::ToggleBeautify if beautify_enabled => {
-                Color::from_rgba8(192, 132, 252, 255)
-            }
-            ToolbarAction::Pin => Color::from_rgba8(251, 191, 36, 255),
-            ToolbarAction::Undo if !can_undo => Color::from_rgba8(100, 116, 139, 170),
-            ToolbarAction::Cancel => Color::from_rgba8(248, 113, 113, 255),
-            ToolbarAction::Confirm => Color::WHITE,
-            ToolbarAction::Tool(t) if t == active_tool => Color::from_rgba8(56, 189, 248, 255),
-            _ => Color::from_rgba8(226, 232, 240, 255),
-        };
-        draw_icon(
-            &mut pm,
-            btn.icon,
-            lx + bw_f * 0.5,
-            ly + bh_f * 0.5,
-            bw_f,
-            icon_color,
-        );
-    }
-
-    blit_pixmap(buf, bw, bh, &pm, bar_rect.x, bar_rect.y);
-
-    if let Some(idx) = hovered_btn
-        && let Some(btn) = buttons.get(idx)
-    {
-        draw_pill_badge(
-            buf,
-            bw,
-            bh,
-            btn.tooltip,
-            btn.rect.x,
-            bar_rect.bottom() + (6.0 * scale).round() as i32,
-            scale,
-        );
     }
 }
