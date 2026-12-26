@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Mosaics can cover a rectangle or an ellipse, in a pixel or striped style. Both can be changed after drawing. 马赛克支持矩形和椭圆区域，以及方格和斜纹两种样式，画完也能改。
+
 ## v0.1.0-alpha.1
 
 First public preview. 首个公开预览版。

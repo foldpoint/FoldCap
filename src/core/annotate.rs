@@ -21,6 +21,32 @@ pub enum ToolKind {
     Text,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MosaicShape {
+    #[default]
+    Rect,
+    Ellipse,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MosaicStyle {
+    /// 方格：每格填充平均色
+    #[default]
+    Pixel,
+    /// 斜纹：在方格平均色上叠加明暗相间的斜条
+    Stripe,
+}
+
+/// 一次打码的外观参数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MosaicLook {
+    pub block_size: u32,
+    pub shape: MosaicShape,
+    pub style: MosaicStyle,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RgbaColor {
     pub r: u8,
@@ -105,6 +131,8 @@ pub enum Annotation {
         x1: f32,
         y1: f32,
         block_size: u32,
+        shape: MosaicShape,
+        style: MosaicStyle,
     },
     StepBadge {
         cx: f32,
@@ -334,9 +362,20 @@ impl Annotation {
                         .any(|p| segment_distance((px, py), p[0], p[1]) <= reach)
             }
             Self::StepBadge { cx, cy, radius, .. } => (px - cx).hypot(py - cy) <= *radius,
+            Self::Mosaic {
+                shape: MosaicShape::Ellipse,
+                ..
+            } => inside_ellipse((px, py), (l, t, r, b)),
             Self::Mosaic { .. } | Self::Text { .. } => inside(0.0),
         }
     }
+}
+
+fn inside_ellipse((px, py): (f32, f32), (l, t, r, b): (f32, f32, f32, f32)) -> bool {
+    let (rx, ry) = ((r - l) * 0.5, (b - t) * 0.5);
+    let dx = (px - (l + r) * 0.5) / rx;
+    let dy = (py - (t + b) * 0.5) / ry;
+    dx * dx + dy * dy <= 1.0
 }
 
 fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
@@ -446,18 +485,19 @@ pub fn render_annotations_onto_image(
             x1,
             y1,
             block_size,
+            shape,
+            style,
         } = item
         {
-            apply_mosaic(
-                &mut out,
-                (*x0 * scale_x).round() as i32,
-                (*y0 * scale_y).round() as i32,
-                (*x1 * scale_x).round() as i32,
-                (*y1 * scale_y).round() as i32,
-                ((*block_size as f32) * scale_x.max(scale_y))
+            let corners = [x0 * scale_x, y0 * scale_y, x1 * scale_x, y1 * scale_y];
+            let look = MosaicLook {
+                block_size: ((*block_size as f32) * scale_x.max(scale_y))
                     .round()
                     .max(4.0) as u32,
-            );
+                shape: *shape,
+                style: *style,
+            };
+            apply_mosaic(&mut out, corners.map(|v| v.round() as i32), look);
         }
     }
 
@@ -758,15 +798,15 @@ pub fn draw_step_badge(
     );
 }
 
-pub fn apply_mosaic(img: &mut RgbaImage, x0: i32, y0: i32, x1: i32, y1: i32, block_size: u32) {
+pub fn apply_mosaic(img: &mut RgbaImage, corners: [i32; 4], look: MosaicLook) {
     let (w, h) = (img.width(), img.height());
     let (pixels, _) = img.as_chunks_mut::<4>();
     mosaic_pixels(
         pixels,
         w as usize,
         (w, h),
-        [x0, y0, x1, y1],
-        block_size,
+        corners,
+        look,
         |p| [p[0], p[1], p[2]].map(u32::from),
         |[r, g, b]| [r as u8, g as u8, b as u8, 255],
     );
@@ -778,7 +818,7 @@ pub fn apply_mosaic_xrgb(
     stride: usize,
     area: Rect,
     corners: [i32; 4],
-    block_size: u32,
+    look: MosaicLook,
 ) {
     let start = area.y as usize * stride + area.x as usize;
     let Some(pixels) = frame.get_mut(start..) else {
@@ -789,7 +829,7 @@ pub fn apply_mosaic_xrgb(
         stride,
         (area.width, area.height),
         corners,
-        block_size,
+        look,
         |p| [(p >> 16) & 0xff, (p >> 8) & 0xff, p & 0xff],
         |[r, g, b]| (r << 16) | (g << 8) | b,
     );
@@ -800,15 +840,30 @@ fn mosaic_pixels<T: Copy>(
     stride: usize,
     (w, h): (u32, u32),
     [x0, y0, x1, y1]: [i32; 4],
-    block_size: u32,
+    look: MosaicLook,
     unpack: impl Fn(T) -> [u32; 3],
     pack: impl Fn([u32; 3]) -> T,
 ) {
-    let left = x0.min(x1).clamp(0, w as i32) as usize;
-    let right = x0.max(x1).clamp(0, w as i32) as usize;
-    let top = y0.min(y1).clamp(0, h as i32) as usize;
-    let bottom = y0.max(y1).clamp(0, h as i32) as usize;
-    let block = block_size.max(4) as usize;
+    let (l, r) = (x0.min(x1), x0.max(x1));
+    let (t, b) = (y0.min(y1), y0.max(y1));
+    let left = l.clamp(0, w as i32) as usize;
+    let right = r.clamp(0, w as i32) as usize;
+    let top = t.clamp(0, h as i32) as usize;
+    let bottom = b.clamp(0, h as i32) as usize;
+    let block = look.block_size.max(4) as usize;
+
+    // 每行实际打码的横向范围；椭圆按未裁剪的外框计算，拖出选区时形状不变
+    let span = |y: usize| -> (usize, usize) {
+        if look.shape == MosaicShape::Rect {
+            return (left, right);
+        }
+        let (rx, ry) = ((r - l) as f32 * 0.5, (b - t) as f32 * 0.5);
+        let dy = (y as f32 + 0.5 - (t as f32 + ry)) / ry;
+        let half = rx * (1.0 - dy * dy).max(0.0).sqrt();
+        let center = l as f32 + rx;
+        let clamp = |v: f32| (v.round() as i32).clamp(left as i32, right as i32) as usize;
+        (clamp(center - half), clamp(center + half))
+    };
 
     for by in (top..bottom).step_by(block) {
         let y_end = (by + block).min(bottom);
@@ -823,9 +878,31 @@ fn mosaic_pixels<T: Copy>(
                 }
             }
             let count = ((y_end - by) * (x_end - bx)) as u64;
-            let average = pack(sum.map(|total| (total / count) as u32));
+            let average = sum.map(|total| (total / count) as u32);
+            let (light, dark) = match look.style {
+                MosaicStyle::Pixel => (pack(average), pack(average)),
+                MosaicStyle::Stripe => (
+                    pack(average.map(|c| c + (255 - c) * 25 / 100)),
+                    pack(average.map(|c| c * 74 / 100)),
+                ),
+            };
             for y in by..y_end {
-                pixels[y * stride + bx..y * stride + x_end].fill(average);
+                let (from, to) = span(y);
+                let (from, to) = (bx.max(from), x_end.min(to));
+                if from >= to {
+                    continue;
+                }
+                let row = &mut pixels[y * stride + from..y * stride + to];
+                match look.style {
+                    MosaicStyle::Pixel => row.fill(light),
+                    MosaicStyle::Stripe => {
+                        for (x, p) in (from..to).zip(row) {
+                            // 斜条宽为半格，方向自左下到右上，跨格连续
+                            let phase = (x - left + y - top) % block;
+                            *p = if phase * 2 < block { light } else { dark };
+                        }
+                    }
+                }
             }
         }
     }
@@ -910,6 +987,8 @@ mod tests {
                 x1,
                 y1,
                 block_size: mosaic_block_size(SIZE_DEFAULT, 2.0),
+                shape: MosaicShape::Rect,
+                style: MosaicStyle::Pixel,
             },
             Annotation::StepBadge {
                 cx: 80.0,
@@ -926,6 +1005,55 @@ mod tests {
                 font_size: text_font_size(SIZE_DEFAULT, 2.0),
             },
         ]
+    }
+
+    fn pixel(block_size: u32) -> MosaicLook {
+        MosaicLook {
+            block_size,
+            shape: MosaicShape::Rect,
+            style: MosaicStyle::Pixel,
+        }
+    }
+
+    #[test]
+    fn stripes_reveal_nothing_beyond_the_block_averages() {
+        // 两张内容不同、但每格平均色相同的图，打码后必须完全一致
+        let checker = |odd: u32| {
+            RgbaImage::from_fn(48, 48, |x, y| {
+                let v = if (x + y) % 2 == odd { 40 } else { 200 };
+                image::Rgba([v, v, v, 255])
+            })
+        };
+        let look = MosaicLook {
+            style: MosaicStyle::Stripe,
+            ..pixel(12)
+        };
+        let (mut a, mut b) = (checker(0), checker(1));
+        apply_mosaic(&mut a, [0, 0, 48, 48], look);
+        apply_mosaic(&mut b, [0, 0, 48, 48], look);
+        assert!(a == b);
+        let colors: std::collections::HashSet<_> = a.pixels().map(|p| p.0).collect();
+        assert_eq!(colors.len(), 2, "只应有明暗两种条纹");
+    }
+
+    #[test]
+    fn ellipse_mosaic_leaves_the_corners_untouched() {
+        let base = RgbaImage::from_fn(100, 60, |x, y| {
+            image::Rgba([(x * 2) as u8, (y * 4) as u8, ((x * y) % 251) as u8, 255])
+        });
+        for style in [MosaicStyle::Pixel, MosaicStyle::Stripe] {
+            let look = MosaicLook {
+                shape: MosaicShape::Ellipse,
+                style,
+                ..pixel(10)
+            };
+            let mut img = base.clone();
+            apply_mosaic(&mut img, [90, 55, 10, 5], look);
+            for (x, y) in [(10, 5), (89, 5), (10, 54), (89, 54), (5, 30), (50, 57)] {
+                assert_eq!(img.get_pixel(x, y), base.get_pixel(x, y), "{x},{y}");
+            }
+            assert_ne!(img.get_pixel(50, 30), base.get_pixel(50, 30));
+        }
     }
 
     #[test]
@@ -1004,9 +1132,8 @@ mod tests {
         });
         // 反向拖拽且两端超出选区
         let corners = [200, 40, -5, 6];
-        let [x0, y0, x1, y1] = corners;
-        apply_mosaic_xrgb(&mut frame, fw as usize, area, corners, 12);
-        apply_mosaic(&mut export, x0, y0, x1, y1, 12);
+        apply_mosaic_xrgb(&mut frame, fw as usize, area, corners, pixel(12));
+        apply_mosaic(&mut export, corners, pixel(12));
         for y in 0..fh as i32 {
             for x in 0..fw as i32 {
                 let got = frame[(y * fw as i32 + x) as usize];
@@ -1030,7 +1157,7 @@ mod tests {
                 Rgba([0, 200, 0, 255])
             }
         });
-        apply_mosaic(&mut img, 0, 0, 20, 20, 20);
+        apply_mosaic(&mut img, [0, 0, 20, 20], pixel(20));
         let p = img.get_pixel(5, 5).0;
         assert_eq!(p, [100, 100, 0, 255]);
     }
@@ -1113,10 +1240,12 @@ mod tests {
             x1: 48.0,
             y1: 48.0,
             block_size: bs,
+            shape: MosaicShape::Rect,
+            style: MosaicStyle::Pixel,
         }];
         let exported = render_annotations_onto_image(&base, &ann, 1.0, 1.0);
         let mut preview = base.clone();
-        apply_mosaic(&mut preview, 0, 0, 48, 48, bs);
+        apply_mosaic(&mut preview, [0, 0, 48, 48], pixel(bs));
         assert_eq!(exported.as_raw(), preview.as_raw());
     }
 }

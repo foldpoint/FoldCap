@@ -4,6 +4,7 @@ use tiny_skia::{
 };
 
 use crate::core::annotate::draw_arrow;
+use crate::core::beautify::rounded_rect_path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconKind {
@@ -13,6 +14,7 @@ pub enum IconKind {
     Arrow,
     Brush,
     Mosaic,
+    Stripe,
     StepBadge,
     Text,
     ColorDot,
@@ -112,6 +114,24 @@ pub fn draw_icon(pixmap: &mut Pixmap, kind: IconKind, cx: f32, cy: f32, size: f3
                         pixmap.fill_rect(rect, &paint, Transform::identity(), None);
                     }
                 }
+            }
+        }
+        IconKind::Stripe => {
+            let side = r * 0.82;
+            if let Some(path) =
+                rounded_rect_path(cx - side, cy - side, side * 2.0, side * 2.0, r * 0.28)
+            {
+                pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
+            // 45° 斜线，端点落在边框上
+            let mut pb = PathBuilder::new();
+            for offset in [-0.9_f32, 0.0, 0.9] {
+                let (near, far) = ((offset - 1.0).max(-1.0), (offset + 1.0).min(1.0));
+                pb.move_to(cx + near * side, cy + (offset - near) * side);
+                pb.line_to(cx + far * side, cy + (offset - far) * side);
+            }
+            if let Some(path) = pb.finish() {
+                pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
             }
         }
         IconKind::StepBadge => {
