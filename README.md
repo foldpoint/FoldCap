@@ -63,13 +63,15 @@ FoldCap is currently at `v0.1.0-alpha.1`. Current platform maturity and boundari
 
 ## macOS App
 
-FoldCap.app lives in the menu bar. Press `⌥A` in any app to capture. The hotkey, save folder, image format, default beautify style and launch at login can be changed in the settings window. There is no published installer yet; build one with:
+FoldCap.app lives in the menu bar. Press `⌥A` in any app to capture. The hotkey, save folder, image format, default beautify style and launch at login can be changed in the settings window. 
 
 ```bash
-./scripts/package-macos.sh   # writes dist/FoldCap-<version>-macos-<arch>.dmg
+brew install --cask fanbuz/tap/foldcap
 ```
 
-> **First launch**: the app is ad-hoc signed and not notarized by Apple, so macOS blocks a downloaded copy the first time. Try to open it once, then choose **Open Anyway** in **System Settings → Privacy & Security**. If macOS says the app is damaged and you trust the source, run `xattr -rd com.apple.quarantine /Applications/FoldCap.app`.
+You can also download the dmg from [Releases](https://github.com/foldpoint/FoldCap/releases) (Apple silicon only for now) or build it with `./scripts/package-macos.sh`. Installing with Homebrew also puts the `foldcap` command on your `PATH`.
+
+> **First launch**: the app is ad-hoc signed and not notarized by Apple, so macOS blocks it the first time. Try to open it once, then choose **Open Anyway** in **System Settings → Privacy & Security**. If macOS says the app is damaged and you trust the source, run `xattr -rd com.apple.quarantine /Applications/FoldCap.app`.
 >
 > **After an update**: an ad-hoc signature changes with every build, so macOS may stop honoring the earlier Screen Recording grant. Turn FoldCap off and on again in System Settings.
 

@@ -1,0 +1,54 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    name: Publish macOS app
+    runs-on: macos-15
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 构建号取自提交总数，需要完整历史
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check tag, version and changelog
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$TAG" != "v$version" ]; then
+            echo "Tag $TAG does not match Cargo.toml version $version"
+            exit 1
+          fi
+          awk -v heading="## $TAG" '$0 == heading {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "No changelog entry for $TAG"; exit 1; }
+          cat packaging/macos/release-notes.md >> notes.md
+      - run: cargo test --all-targets --locked
+      - run: ./scripts/package-macos.sh
+      - name: Verify no absolute home path or username leaks in release binary
+        run: |
+          if strings target/release/foldcap | grep -E "/Users/|/home/|$(whoami)"; then
+            echo "Found leaked local path or username in binary"
+            exit 1
+          fi
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          options=()
+          case "$TAG" in *-*) options+=(--prerelease) ;; esac
+          gh release create "$TAG" dist/*.dmg dist/*.sha256 \
+            --verify-tag --title "FoldCap $TAG" --notes-file notes.md ${options[@]+"${options[@]}"}

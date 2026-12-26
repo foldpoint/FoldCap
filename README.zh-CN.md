@@ -63,13 +63,15 @@
 
 ## macOS 应用
 
-FoldCap.app 常驻菜单栏，在任何应用中按 `⌥A` 即可截图。快捷键、保存文件夹、图片格式、默认美化和登录时启动都可在设置窗口中修改。目前尚未发布正式安装包，可自行构建：
+FoldCap.app 常驻菜单栏，在任何应用中按 `⌥A` 即可截图。快捷键、保存文件夹、图片格式、默认美化和登录时启动都可在设置窗口中修改。
 
 ```bash
-./scripts/package-macos.sh   # 产物：dist/FoldCap-<版本>-macos-<架构>.dmg
+brew install --cask fanbuz/tap/foldcap
 ```
 
-> **首次打开**：应用使用 ad-hoc 临时签名，未经 Apple 公证。从别处下载的安装包首次打开会被系统拦截，请先尝试打开一次，再到「系统设置 → 隐私与安全性」点「仍要打开」。如果提示「已损坏」，确认来源可信后执行 `xattr -rd com.apple.quarantine /Applications/FoldCap.app`。
+也可以从 [Releases](https://github.com/foldpoint/FoldCap/releases) 下载 dmg（目前仅 Apple 芯片），或自行构建：`./scripts/package-macos.sh`。通过 Homebrew 安装后，终端里可以直接使用 `foldcap` 命令。
+
+> **首次打开**：应用使用 ad-hoc 临时签名，未经 Apple 公证，首次打开会被系统拦截，请先尝试打开一次，再到「系统设置 → 隐私与安全性」点「仍要打开」。如果提示「已损坏」，确认来源可信后执行 `xattr -rd com.apple.quarantine /Applications/FoldCap.app`。
 >
 > **更新后重新授权**：临时签名随每次构建变化，更新后系统可能不再认可之前的录屏授权，需在系统设置中把 FoldCap 的开关关闭再打开。
 

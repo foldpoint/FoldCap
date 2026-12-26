@@ -19,6 +19,8 @@ rm -rf "$app" "$dmg"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/release/foldcap "$app/Contents/MacOS/foldcap"
 cp assets/icons/AppIcon.icns LICENSE "$app/Contents/Resources/"
+scripts/third-party-notices.py "$(rustc -vV | sed -n 's/^host: //p')" \
+  >"$app/Contents/Resources/THIRD_PARTY_NOTICES.txt"
 # CFBundleShortVersionString 只接受数字版本号，预发布后缀留在文件名里
 sed -e "s/@VERSION@/${version%%-*}/" -e "s/@BUILD@/${build}/" \
   packaging/macos/Info.plist >"$app/Contents/Info.plist"
