@@ -4,7 +4,6 @@ use tiny_skia::{
 };
 
 use crate::core::annotate::draw_arrow;
-use crate::core::text::{draw_text, measure_text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconKind {
@@ -26,7 +25,7 @@ pub enum IconKind {
 /// 在以 `(cx, cy)` 为中心、尺寸 `size` 的区域内用 tiny-skia 绘制高清矢量图标（Retina 无损）。
 pub fn draw_icon(pixmap: &mut Pixmap, kind: IconKind, cx: f32, cy: f32, size: f32, color: Color) {
     let r = size * 0.36;
-    let sw = (size * 0.085).max(1.6);
+    let sw = (size * 0.065).max(1.5);
     let mut paint = Paint::default();
     paint.set_color(color);
     paint.anti_alias = true;
@@ -103,9 +102,14 @@ pub fn draw_icon(pixmap: &mut Pixmap, kind: IconKind, cx: f32, cy: f32, size: f3
             if let Some(circle) = PathBuilder::from_circle(cx, cy, r * 0.95) {
                 pixmap.stroke_path(&circle, &paint, &stroke, Transform::identity(), None);
             }
-            let font_px = r * 1.3;
-            let (tw, th) = measure_text("1", font_px);
-            draw_text(pixmap, "1", cx - tw * 0.5, cy - th * 0.52, font_px, color);
+            // 数字用描边绘制，居中且粗细与其他图标一致，不依赖字体
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx - r * 0.22, cy - r * 0.26);
+            pb.line_to(cx + r * 0.06, cy - r * 0.46);
+            pb.line_to(cx + r * 0.06, cy + r * 0.46);
+            if let Some(path) = pb.finish() {
+                pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
         }
         IconKind::Text => {
             let mut pb = PathBuilder::new();
@@ -120,16 +124,18 @@ pub fn draw_icon(pixmap: &mut Pixmap, kind: IconKind, cx: f32, cy: f32, size: f3
             }
         }
         IconKind::Pin => {
-            // 图钉矢量图标（45度斜置，辨识度高）
+            // 正立图钉：钉帽、钉身、底座与钉针
             let mut pb = PathBuilder::new();
-            pb.move_to(cx - r * 0.15, cy - r * 0.9);
-            pb.line_to(cx + r * 0.88, cy + r * 0.12);
-            pb.move_to(cx + r * 0.15, cy - r * 0.6);
-            pb.line_to(cx - r * 0.45, cy);
-            pb.line_to(cx, cy + r * 0.45);
-            pb.line_to(cx + r * 0.6, cy - r * 0.15);
-            pb.move_to(cx - r * 0.25, cy + r * 0.25);
-            pb.line_to(cx - r * 0.88, cy + r * 0.88);
+            pb.move_to(cx - r * 0.5, cy - r * 0.95);
+            pb.line_to(cx + r * 0.5, cy - r * 0.95);
+            pb.move_to(cx - r * 0.3, cy - r * 0.95);
+            pb.line_to(cx - r * 0.3, cy - r * 0.2);
+            pb.line_to(cx - r * 0.68, cy + r * 0.25);
+            pb.line_to(cx + r * 0.68, cy + r * 0.25);
+            pb.line_to(cx + r * 0.3, cy - r * 0.2);
+            pb.line_to(cx + r * 0.3, cy - r * 0.95);
+            pb.move_to(cx, cy + r * 0.25);
+            pb.line_to(cx, cy + r * 1.0);
             if let Some(path) = pb.finish() {
                 pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
             }
