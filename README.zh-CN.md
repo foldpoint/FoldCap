@@ -129,12 +129,21 @@ foldcap pin --file ./screenshot.png --x=-1200 --y=120
 # 交互截图并落盘
 foldcap gui --json --output /tmp/capture.png
 
+# 松开鼠标即完成，跳过标注
+foldcap gui --instant --json --output /tmp/capture.png
+
 # 或直接返回 Base64，不落地临时文件
 foldcap gui --json --base64
 
 # 查询当前平台能力、坐标系、退出码约定与权限状态
 foldcap info
 ```
+
+使用 `foldcap gui --instant` 时，拖动框选或单击高亮目标，松开左键即确认。单击沿用现有吸附顺序，优先命中可用的控件，其次是窗口。省略该参数时，选区仍会保留以便标注。
+
+- 两轴位移都不超过 4 个遮罩像素时按单击处理。单击未命中目标，或拖动结束时宽、高任一不足 2 像素，都会留在遮罩中等待重选。越过拖动阈值后，即使选区过小也不会改截整窗。
+- `Esc` 取消（退出码 `10`），尚无选区时按 `C` 仍返回 `color_copied`（退出码 `0`）。这两种操作都不导出图片或钉图。
+- 文件、剪贴板、Base64、JSON 和退出码都沿用原有确认流程。`--beautify` 按所选主题美化，`--pin` 额外钉住原尺寸结果。两者同时启用时钉住美化后的图片，`--max-width` 只缩小导出图。
 
 #### 退出码约定（`schema_version: 1`）
 

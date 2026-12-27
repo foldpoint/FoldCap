@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `foldcap gui --instant` confirms a valid drag or snapped click on release and skips annotation. 新增 `foldcap gui --instant`，框选有效区域或单击吸附目标后松开左键即完成，跳过标注。
+
 - Release notices now include Rust standard library notices, missing crate licenses and the Windows 7 compatibility libraries when enabled. Packaging fails on missing license text. 发行包补充 Rust 标准库声明、缺失的 crate 许可和按需启用的 Windows 7 兼容库声明。缺少许可原文时打包失败。
 
 ## v0.1.0-alpha.3

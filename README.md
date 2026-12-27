@@ -129,12 +129,21 @@ Integrate FoldCap into **Go (mygo / Wails)**, **Electron**, **Tauri**, or **Qt**
 # Interactive capture writing to a file
 foldcap gui --json --output /tmp/capture.png
 
+# Confirm on release, skipping annotation
+foldcap gui --instant --json --output /tmp/capture.png
+
 # Or return Base64 inline without writing to disk
 foldcap gui --json --base64
 
 # Inspect runtime capabilities, coordinate space, exit codes, and permissions
 foldcap info
 ```
+
+With `foldcap gui --instant`, release the left mouse button to confirm a drag or click a highlighted target to capture it. A click uses the existing snap target (control first when available, then window). Without the flag, the selection stays open for annotation.
+
+- Movement of at most 4 overlay pixels on both axes counts as a click. A click without a target or a drag ending below 2 pixels in either dimension lets you try again. A tiny drag never falls back to the window after crossing the drag threshold.
+- `Esc` cancels (exit `10`). Before a selection, `C` still returns `color_copied` (exit `0`). Neither action exports or pins an image.
+- The usual confirmation path handles the file, clipboard, Base64, JSON and exit codes. `--beautify` applies the chosen preset. `--pin` also pins the full-size result, including any beautification, even if `--max-width` reduces the export.
 
 #### Exit Codes (`schema_version: 1`)
 
