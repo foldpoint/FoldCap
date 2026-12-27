@@ -175,9 +175,17 @@ foldcap info
   "pin_error": null,
   "path": "/tmp/capture.png",
   "overlay_ready_ms": 268,
+  "process_start_to_overlay_ms": 315,
   "timings_ms": { "grab_ms": 42, "windows_ms": 2, "process_ms": 0, "encode_ms": 11, "total_ms": 1840 }
 }
 ```
+
+`gui --json` 截图成功时返回两项整数毫秒耗时，终点都是任一显示器上的遮罩首帧首次提交成功，不计入后续框选和标注时间。
+
+- `overlay_ready_ms` 仍从进入交互截图流程、冻结屏幕之前开始计时。
+- `process_start_to_overlay_ms` 从操作系统创建显示遮罩的进程时开始计时。Windows 计入主程序的启动时间，命令行代理的启动时间不计入。macOS 通过 `proc_pidinfo` 获取创建时间，Windows 使用 `GetProcessTimes`，Linux 使用 `/proc/self/stat` 的第 22 项和 `CLOCK_BOOTTIME`。精度取决于系统时钟，Linux 的创建时间精度受内核报告的时钟节拍限制。
+
+其他平台、系统时间不可用或终点早于创建时间时，新字段返回 `null`。`schema_version` 保持为 1，取消、取色和错误响应保持原样。
 
 启用 `--json` 时，错误同样返回结构化 JSON：
 

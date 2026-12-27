@@ -451,6 +451,7 @@ fn run_gui(
             pin_error,
             output_path,
             overlay_ready_ms,
+            process_start_to_overlay_ms,
             timings,
         }) => {
             if json_mode {
@@ -470,9 +471,9 @@ fn run_gui(
                     "pinned": pinned,
                     "pin_error": pin_error,
                     "path": output_path,
-                    "overlay_ready_ms": overlay_ready_ms,
                     "timings_ms": timings,
                 });
+                add_overlay_timings(&mut payload, overlay_ready_ms, process_start_to_overlay_ms);
                 if include_b64 {
                     payload["base64"] = json!(BASE64.encode(&bytes));
                 }
@@ -521,6 +522,15 @@ fn run_gui(
         }
         Err(err) => emit_error(&err, json_mode),
     }
+}
+
+fn add_overlay_timings(
+    payload: &mut serde_json::Value,
+    overlay_ready_ms: u64,
+    process_start_to_overlay_ms: Option<u64>,
+) {
+    payload["overlay_ready_ms"] = json!(overlay_ready_ms);
+    payload["process_start_to_overlay_ms"] = json!(process_start_to_overlay_ms);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -675,6 +685,20 @@ fn parse_region(raw: &str) -> Result<Rect, AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gui_overlay_timings_keep_schema_and_distinguish_zero_from_unavailable() {
+        for age in [Some(315), Some(0), None] {
+            let mut payload = json!({"schema_version": SCHEMA_VERSION, "status": "ok"});
+            add_overlay_timings(&mut payload, 268, age);
+            assert_eq!(payload["schema_version"], 1);
+            assert_eq!(payload["overlay_ready_ms"], 268);
+            assert_eq!(
+                payload.get("process_start_to_overlay_ms"),
+                Some(&json!(age))
+            );
+        }
+    }
 
     #[test]
     fn instant_is_opt_in_and_only_for_gui() {
