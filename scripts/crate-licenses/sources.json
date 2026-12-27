@@ -1,0 +1,40 @@
+[
+  {
+    "packages": ["block2 0.5.1", "objc-sys 0.3.5", "objc2 0.5.3", "objc2-app-kit 0.2.2",
+                 "objc2-core-data 0.2.2", "objc2-core-image 0.2.2", "objc2-foundation 0.2.2",
+                 "objc2-metal 0.2.2", "objc2-quartz-core 0.2.2"],
+    "files": ["objc2-legacy-MIT.txt"],
+    "source": "Upstream LICENSE.txt (identical at 4fc083f, 5237cbf and e282618) https://github.com/madsmtm/objc2/blob/e282618be4c3a3b9542957e0c8540e9588472ce8/LICENSE.txt"
+  },
+  {
+    "packages": ["block2 0.6.2", "objc2 0.6.5", "objc2-encode 4.1.0", "objc2-foundation 0.3.2",
+                 "dispatch2 0.3.1", "objc2-app-kit 0.3.2", "objc2-cloud-kit 0.3.2",
+                 "objc2-core-audio 0.3.2", "objc2-core-audio-types 0.3.2", "objc2-core-data 0.3.2",
+                 "objc2-core-foundation 0.3.2", "objc2-core-graphics 0.3.2", "objc2-core-image 0.3.2",
+                 "objc2-core-media 0.3.2", "objc2-core-text 0.3.2", "objc2-core-video 0.3.2",
+                 "objc2-io-surface 0.3.2", "objc2-metal 0.3.2", "objc2-quartz-core 0.3.2",
+                 "objc2-screen-capture-kit 0.3.2", "objc2-security 0.3.2", "objc2-service-management 0.3.2"],
+    "files": ["objc2-LICENSE.md", "objc2-MIT.txt"],
+    "source": "Upstream LICENSE.md (identical at b4167b5, d7d2fa2, 8d214f5, 7b1abfd and 8852b42) https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md\nMIT selected where a choice is offered. The release revisions link to the terms. The project added the full text and copyright notice later at https://github.com/madsmtm/objc2/blob/ee9a7ada2131f5944b8750428e265c15632f2a19/LICENSE-MIT.txt"
+  },
+  {
+    "packages": ["dispatch 0.2.0"],
+    "files": ["dispatch-MIT.txt"],
+    "source": "The release declares MIT and lists Steven Sheldon as author at https://github.com/SSheldon/rust-dispatch/blob/82d6c7a5b75dc0c71c3f46f87bb6c16a476f7748/Cargo.toml\nNo release-specific copyright notice or license file was found (https://github.com/SSheldon/rust-dispatch/issues/18). Standard MIT text with unfilled placeholders from https://github.com/spdx/license-list-data/blob/v3.26.0/text/MIT.txt"
+  },
+  {
+    "packages": ["clipboard-win 5.5.1"],
+    "files": ["clipboard-win-BSL.txt"],
+    "source": "Upstream license without a separate copyright line https://github.com/DoumanAsh/clipboard-win/blob/f5c82a7986ab40b61fc11969cdc10a243e73c175/LICENSE"
+  },
+  {
+    "packages": ["cookie-factory 0.3.3"],
+    "files": ["cookie-factory-MIT.txt"],
+    "source": "https://github.com/rust-bakery/cookie-factory/blob/d36b805dbd7dd65f2df947235c5bcc573afe2c76/LICENSES/MIT.txt"
+  },
+  {
+    "packages": ["drm-fourcc 2.2.0"],
+    "files": ["drm-fourcc-MIT.txt"],
+    "source": "The release at 7b9f800 declares MIT. Upstream added the text without a separate copyright line at https://github.com/dzfranklin/drm-fourcc-rs/blob/bb1b81f184650e1418e1dce512e34071675206d7/LICENSE"
+  }
+]
