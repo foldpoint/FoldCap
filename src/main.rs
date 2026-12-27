@@ -69,6 +69,9 @@ enum Commands {
         /// 确认截图后自动以悬浮钉图（Pin）浮置在桌面上
         #[arg(long)]
         pin: bool,
+        /// 有效框选或单击吸附后松开左键即确认，跳过标注
+        #[arg(long)]
+        instant: bool,
         /// 屏幕顶部自定义提示文案（如 AI 协同框选说明）
         #[arg(long)]
         hint: Option<String>,
@@ -252,6 +255,7 @@ fn main() -> ExitCode {
             false,
             "ocean".into(),
             false,
+            false,
             None,
             false,
             false,
@@ -265,6 +269,7 @@ fn main() -> ExitCode {
             beautify,
             preset,
             pin,
+            instant,
             hint,
             json: json_mode,
             base64: include_b64,
@@ -277,6 +282,7 @@ fn main() -> ExitCode {
             beautify,
             preset,
             pin,
+            instant,
             hint,
             json_mode,
             include_b64,
@@ -399,6 +405,7 @@ fn run_gui(
     beautify: bool,
     preset: String,
     pin_on_confirm: bool,
+    instant: bool,
     hint: Option<String>,
     json_mode: bool,
     include_b64: bool,
@@ -425,6 +432,7 @@ fn run_gui(
         beautify,
         beautify_preset,
         pin_on_confirm,
+        instant,
         max_width: max_width.filter(|&w| w > 0),
         hint,
     };
@@ -662,4 +670,36 @@ fn parse_region(raw: &str) -> Result<Rect, AppError> {
         return Err(AppError::invalid_arg("region 宽高必须大于 0"));
     }
     Ok(Rect::new(x, y, w, h))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instant_is_opt_in_and_only_for_gui() {
+        let parse = |args: &[&str]| Cli::try_parse_from(args).unwrap().command;
+        assert!(matches!(
+            parse(&["foldcap", "gui"]),
+            Some(Commands::Gui { instant: false, .. })
+        ));
+        assert!(matches!(
+            parse(&[
+                "foldcap",
+                "gui",
+                "--instant",
+                "--pin",
+                "--beautify",
+                "--json"
+            ]),
+            Some(Commands::Gui {
+                instant: true,
+                pin: true,
+                beautify: true,
+                json: true,
+                ..
+            })
+        ));
+        assert!(Cli::try_parse_from(["foldcap", "capture", "--instant"]).is_err());
+    }
 }

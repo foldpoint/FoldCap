@@ -43,6 +43,7 @@ pub struct InteractiveOptions {
     pub beautify: bool,
     pub beautify_preset: BeautifyPreset,
     pub pin_on_confirm: bool,
+    pub instant: bool,
     pub max_width: Option<u32>,
     pub hint: Option<String>,
 }
@@ -57,6 +58,7 @@ impl Default for InteractiveOptions {
             beautify: false,
             beautify_preset: BeautifyPreset::Ocean,
             pin_on_confirm: false,
+            instant: false,
             max_width: None,
             hint: None,
         }
@@ -85,6 +87,15 @@ pub enum InteractiveOutcome {
         copied_to_clipboard: bool,
     },
     Cancelled,
+}
+
+fn valid_selection(rect: &Rect) -> bool {
+    rect.width >= 2 && rect.height >= 2
+}
+
+// 拖动超过阈值后只认最终矩形，过小也不能回退到按下时的整窗。
+fn instant_selection(moved: bool, selection: Option<Rect>, snap: Option<Rect>) -> Option<Rect> {
+    (if moved { selection } else { snap }).filter(valid_selection)
 }
 
 #[derive(Debug, Clone)]
@@ -638,7 +649,7 @@ impl OverlayApp {
             event_loop.exit();
             return;
         };
-        if sel.width < 2 || sel.height < 2 {
+        if !valid_selection(&sel) {
             self.outcome = Some(InteractiveOutcome::Cancelled);
             event_loop.exit();
             return;
@@ -1048,7 +1059,11 @@ impl OverlayApp {
 
         // 6. 顶部提示条
         if cursor_win == Some(window_id) || (cursor_win.is_none() && pane.frozen.info.is_primary) {
-            let banner = if text_edit_snapshot.is_some() {
+            let banner = if self.options.instant {
+                hint_text
+                    .as_deref()
+                    .unwrap_or("拖动框选或单击吸边 · 松开即完成 · C 取色 · Esc 取消")
+            } else if text_edit_snapshot.is_some() {
                 "文字标注中（支持中文输入法 / Cmd+V 粘贴）· Enter 完成 · Shift+Enter 换行 · Esc 结束"
             } else if selected_annotation.is_some() {
                 "已选中标注 · 拖动可移动 · 可改颜色和粗细 · Delete 删除 · Esc 返回移动选区"
@@ -1235,6 +1250,10 @@ impl ApplicationHandler for OverlayApp {
         window_id: WindowId,
         event: WindowEvent,
     ) {
+        // 退出前可能仍收到松键事件，不能覆盖已完成的取色或取消结果。
+        if self.options.instant && (self.outcome.is_some() || self.error.is_some()) {
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => {
                 self.outcome = Some(InteractiveOutcome::Cancelled);
@@ -1640,6 +1659,20 @@ impl ApplicationHandler for OverlayApp {
                         };
                         match drag {
                             DragMode::NewSelection {
+                                moved,
+                                snap_fallback,
+                                ..
+                            } if self.options.instant => {
+                                self.selection =
+                                    instant_selection(moved, self.selection, snap_fallback);
+                                self.owner = self.selection.map(|_| window_id);
+                                if self.selection.is_some() {
+                                    self.finish_capture(event_loop, false);
+                                    return;
+                                }
+                                self.refresh_hover_snap(window_id, pt, true);
+                            }
+                            DragMode::NewSelection {
                                 moved: false,
                                 snap_fallback: Some(rect),
                                 ..
@@ -1888,6 +1921,9 @@ impl OverlayApp {
 
     /// 再次点击当前工具回到选择状态；换成别的绘制工具时，颜色和粗细改为作用于下一笔。
     fn toggle_tool(&mut self, next: ToolKind) {
+        if self.options.instant {
+            return;
+        }
         self.commit_text_edit();
         self.tool = if self.tool == next {
             ToolKind::Select
@@ -2383,5 +2419,36 @@ fn draw_magnifier(
             Color::from_rgba8(148, 163, 184, 255),
         );
         blit_pixmap(buf, bw, bh, &footer, bx + 2, by + 2 + grid_side);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instant_click_requires_a_snap_target() {
+        assert!(!InteractiveOptions::default().instant);
+        let window = Some(Rect::new(10, 20, 800, 600));
+        assert_eq!(instant_selection(false, None, window), window);
+        assert_eq!(instant_selection(false, window, None), None);
+        assert_eq!(
+            instant_selection(false, None, Some(Rect::new(0, 0, 1, 8))),
+            None
+        );
+    }
+
+    #[test]
+    fn instant_drag_never_falls_back_to_a_window() {
+        let window = Some(Rect::new(10, 20, 800, 600));
+        let selection = Some(Rect::new(30, 40, 2, 2));
+        assert_eq!(instant_selection(true, selection, window), selection);
+        assert_eq!(instant_selection(true, selection, None), selection);
+        for (w, h) in [(0, 30), (30, 0), (1, 20), (20, 1)] {
+            assert_eq!(
+                instant_selection(true, Some(Rect::new(0, 0, w, h)), window),
+                None
+            );
+        }
     }
 }
