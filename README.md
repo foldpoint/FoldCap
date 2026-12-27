@@ -175,9 +175,17 @@ With `foldcap gui --instant`, release the left mouse button to confirm a drag or
   "pin_error": null,
   "path": "/tmp/capture.png",
   "overlay_ready_ms": 268,
+  "process_start_to_overlay_ms": 315,
   "timings_ms": { "grab_ms": 42, "windows_ms": 2, "process_ms": 0, "encode_ms": 11, "total_ms": 1840 }
 }
 ```
+
+Successful `gui --json` captures report two durations in whole milliseconds. Both stop at the first successful overlay frame submission on any monitor. They exclude time spent selecting or annotating.
+
+- `overlay_ready_ms` still starts when interactive capture begins, before the screens are frozen.
+- `process_start_to_overlay_ms` starts at the OS creation time of the process displaying the overlay. On Windows this is the main executable, excluding the console proxy. The source is `proc_pidinfo` on macOS, `GetProcessTimes` on Windows, or field 22 of `/proc/self/stat` with `CLOCK_BOOTTIME` on Linux. Precision depends on the system clock and, on Linux, the kernel's reported clock ticks.
+
+The new field is `null` on other platforms, when the OS time is unavailable or when the end time precedes creation. The schema stays at version 1. Cancellation, color picking and error responses are unchanged.
 
 Structured error response when `--json` is enabled:
 

@@ -80,6 +80,7 @@ pub enum InteractiveOutcome {
         pin_error: Option<String>,
         output_path: Option<PathBuf>,
         overlay_ready_ms: u64,
+        process_start_to_overlay_ms: Option<u64>,
         timings: CaptureTimings,
     },
     ColorCopied {
@@ -272,7 +273,8 @@ struct OverlayApp {
     grab_ms: u64,
     windows_ms: u64,
     started_at: Instant,
-    overlay_ready_ms: u64,
+    overlay_ready_ms: Option<u64>,
+    process_start_to_overlay_ms: Option<u64>,
 
     panes: HashMap<WindowId, MonitorPane>,
     #[cfg(windows)]
@@ -739,7 +741,8 @@ impl OverlayApp {
             pinned,
             pin_error,
             output_path: self.options.output_path.clone(),
-            overlay_ready_ms: self.overlay_ready_ms,
+            overlay_ready_ms: self.overlay_ready_ms.unwrap_or_default(),
+            process_start_to_overlay_ms: self.process_start_to_overlay_ms,
             timings: CaptureTimings {
                 grab_ms: self.grab_ms,
                 windows_ms: self.windows_ms,
@@ -1118,8 +1121,10 @@ impl OverlayApp {
         if !buffer.present() {
             return;
         }
-        if self.overlay_ready_ms == 0 {
-            self.overlay_ready_ms = self.started_at.elapsed().as_millis() as u64;
+        // 首次成功提交后只记录一次，0 ms 和取不到进程时间都是有效结果。
+        if self.overlay_ready_ms.is_none() {
+            self.overlay_ready_ms = Some(self.started_at.elapsed().as_millis() as u64);
+            self.process_start_to_overlay_ms = platform::process_age_ms();
         }
         // The launcher shares the Windows performance counter. Timestamp before
         // formatting or pipe delivery, even when the user later cancels.
@@ -2018,7 +2023,8 @@ pub fn run_interactive_capture(
         grab_ms,
         windows_ms,
         started_at,
-        overlay_ready_ms: 0,
+        overlay_ready_ms: None,
+        process_start_to_overlay_ms: None,
         panes: HashMap::new(),
         #[cfg(windows)]
         bench_presented: (std::env::var("FOLDCAP_BENCH").as_deref() == Ok("1"))

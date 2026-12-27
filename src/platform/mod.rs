@@ -2,9 +2,11 @@
 mod macos;
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod other;
+mod process_time;
 #[cfg(target_os = "windows")]
 mod windows;
 
+pub(crate) use process_time::process_age_ms;
 use serde::Serialize;
 use winit::window::Window;
 
