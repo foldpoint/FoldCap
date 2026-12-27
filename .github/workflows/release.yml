@@ -176,6 +176,6 @@ jobs:
         run: |
           options=()
           case "$TAG" in *-*) options+=(--prerelease) ;; esac
-          gh release create "$TAG" release-assets/* \
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" release-assets/* \
             --verify-tag --title "FoldCap $TAG" \
             --notes-file release-stage/release-notes/notes.md ${options[@]+"${options[@]}"}

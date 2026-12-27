@@ -10,7 +10,7 @@
 Zero WebView · Zero Qt · Single Rust binary · Smart window & UI snapping · Vector & IME text annotations · Beautify · Floating Pin · Built-in MCP Server
 
 <p>
-  <img alt="Version" src="https://img.shields.io/badge/version-0.1.0--alpha.1-df4b2a?style=flat-square" />
+  <img alt="Version" src="https://img.shields.io/badge/version-0.1.0--alpha.2-df4b2a?style=flat-square" />
   <img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-1f232b?style=flat-square" />
   <img alt="Language" src="https://img.shields.io/badge/built%20with-Rust-df4b2a?style=flat-square" />
   <img alt="Platforms" src="https://img.shields.io/badge/platforms-macOS%2012.3%2B%20%7C%20Win7--11%20(x64%2Fx86)%20%7C%20Linux-1f232b?style=flat-square" />
@@ -21,7 +21,7 @@ Zero WebView · Zero Qt · Single Rust binary · Smart window & UI snapping · V
   <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-<sub>Built by <strong>Foldpoint</strong> (`foldpoint/FoldCap`) · Early Preview (`v0.1.0-alpha.1`)</sub>
+<sub>Built by <strong>Foldpoint</strong> (`foldpoint/FoldCap`) · Early Preview (`v0.1.0-alpha.2`)</sub>
 
 </div>
 
@@ -37,7 +37,7 @@ Desktop screenshot tooling is fragmented across personal utilities, embedded des
 
 **FoldCap** unifies **interactive desktop capture**, a **versioned Sidecar CLI protocol**, and a **built-in stdio MCP server** inside one pure-Rust binary:
 
-| Dimension | Closed-Source Native Tools | Open-Source GUI Tools (Flameshot / Snow Shot) | Custom WebView Overlays | **FoldCap (`v0.1.0-alpha.1`)** |
+| Dimension | Closed-Source Native Tools | Open-Source GUI Tools (Flameshot / Snow Shot) | Custom WebView Overlays | **FoldCap (`v0.1.0-alpha.2`)** |
 |---|---|---|---|---|
 | **License** | Proprietary | Mostly **GPLv3** | Internal | **Apache-2.0 (permissive + patent grant)** |
 | **Target Platforms** | Usually single-OS | Flameshot: Win/Mac/Linux; Snow Shot: Win/macOS 15+ | Per-OS glue code | **macOS 12.3+, Windows 7–11 (x64 & x86), Linux** |
@@ -49,7 +49,7 @@ Desktop screenshot tooling is fragmented across personal utilities, embedded des
 
 ## Platform Support
 
-FoldCap is currently at `v0.1.0-alpha.1`. Current platform maturity and boundaries:
+FoldCap is currently at `v0.1.0-alpha.2`. Current platform maturity and boundaries:
 
 | Platform | Status | Architectures | Notes |
 |---|---|---|---|
@@ -277,7 +277,7 @@ Mount the exact same binary over stdio in Claude Desktop, Cursor, T3 Code, or cu
 
 Run `cargo run --release --example text_bench -- sample.png` without screen recording access. Text results are medians of five fresh macOS arm64 processes using `Hiragino Sans GB.ttc` without flushing the OS file cache. Measuring an empty string initializes the font, then the example draws one line. Process RSS before loading, after loading and after drawing was 9.33, 9.56 and 10.39 MiB. The example measures RSS on macOS only and saves the sample after profiling.
 
-### Known Limitations (`v0.1.0-alpha.1`)
+### Known Limitations (`v0.1.0-alpha.2`)
 
 1. **Font memory and latency**: The read-only mapping still needs a contiguous virtual address range the size of the font file on 32-bit systems. Each glyph is rasterized synchronously at first use per size. The cache holds up to 1,024 glyphs and 2 MiB of coverage data. Font timing and memory on Windows (including Win7 x86/x64) and Linux remain unmeasured.
 2. **Overlay architecture**: `src/ui/overlay.rs` currently redraws full surfaces per event; `v0.1.0` splits out a pure state machine with dirty-region caching and unit tests.
@@ -320,9 +320,10 @@ cargo run --example pack_icons
 ## Roadmap
 
 - [x] **`v0.1.0-alpha.1`** · Core macOS capture & overlay loop (snapping, magnifier, vector/IME annotations, beautify, floating Pin), versioned Sidecar protocol & exit codes, hardened MCP server, Windows 7 `x64`/`i686` compatibility pipeline & CI PE import audit
-- [ ] **`v0.1.0`** · Pure overlay state machine + dirty-region caching, async AX worker thread, unified coordinate space, Windows 10/11 & Win7 `x64`/`x86` physical/VM QA, Windows icon/manifest embedding
+- [x] **`v0.1.0-alpha.2`** · Windows tray app, embedded icon and manifest, CLI proxy and x64 / x86 portable ZIPs
+- [ ] **`v0.1.0`** · Pure overlay state machine + dirty-region caching, async AX worker thread, unified coordinate space, Windows 10/11 & Win7 `x64`/`x86` physical/VM QA
 - [ ] **`v0.2.0`** · Windows `IUIAutomation` control snapping, user configuration file, redo, Linux X11 interactive QA, official Rust MCP SDK adoption
-- [ ] **`v0.3.0`** · Windows tray app and installer, scrolling long screenshots
+- [ ] **`v0.3.0`** · Windows installer, scrolling long screenshots
 - [ ] **`v0.4.0`** · Optional system / offline OCR and lightweight screen recording / GIF export
 
 ---
