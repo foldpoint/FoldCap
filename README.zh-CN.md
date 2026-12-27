@@ -61,7 +61,9 @@
 
 ---
 
-## macOS 应用
+## 桌面应用（macOS & Windows）
+
+### macOS 应用
 
 FoldCap.app 常驻菜单栏，在任何应用中按 `⌥A` 即可截图。快捷键、保存文件夹、图片格式、默认美化和登录时启动都可在设置窗口中修改。
 
@@ -74,6 +76,15 @@ brew install --cask fanbuz/tap/foldcap
 > **首次打开**：应用使用 ad-hoc 临时签名，未经 Apple 公证，首次打开会被系统拦截，请先尝试打开一次，再到「系统设置 → 隐私与安全性」点「仍要打开」。如果提示「已损坏」，确认来源可信后执行 `xattr -rd com.apple.quarantine /Applications/FoldCap.app`。
 >
 > **更新后重新授权**：临时签名随每次构建变化，更新后系统可能不再认可之前的录屏授权，需在系统设置中把 FoldCap 的开关关闭再打开。
+
+### Windows 应用（Win7 SP1 – Win11）
+
+从 [Releases](https://github.com/foldpoint/FoldCap/releases) 下载便携压缩包 `FoldCap-*-windows-x64.zip`（64 位）或 `FoldCap-*-windows-x86.zip`（32 位），或自行构建：`pwsh -File ./scripts/package-windows.ps1`。
+
+- 解压后双击根目录的 `FoldCap.exe` 即可静默常驻系统托盘（无控制台黑框），默认按 `Alt+A` 或单击托盘图标截图，右键托盘图标可打开原生设置窗口（快捷键、自动保存目录、图片格式、默认美化、登录时启动）。
+- 如需在 cmd / PowerShell 中使用 CLI、Sidecar 或 MCP Server，将解压目录下的 `bin` 加入 `PATH`，即可直接运行 `foldcap`（由轻量控制台代理 `bin\foldcap.exe` 同步透传输出与退出码）。
+
+> **首次运行**：安装包尚未进行 Authenticode 商业代码签名，首次运行可能弹出 SmartScreen 提示，请先核对发布页提供的 SHA-256，再点击「更多信息 → 仍要运行」。
 
 ---
 
@@ -289,6 +300,10 @@ cargo build --release --target x86_64-pc-windows-msvc --features win7
 
 # 32 位 x86（自动启用 /LARGEADDRESSAWARE）：
 cargo build --release --target i686-pc-windows-msvc --features win7
+
+# 打包 Windows 便携压缩包（自动执行 PE 静态导入审计、路径脱敏检查并生成 .zip 与 .sha256）：
+pwsh -File ./scripts/package-windows.ps1 -Target x86_64-pc-windows-msvc -Arch x64
+pwsh -File ./scripts/package-windows.ps1 -Target i686-pc-windows-msvc -Arch x86
 
 # 图标资产打包（从 assets/foldcap-icon-dark.jpg 生成透明 PNG / .icns / .ico）
 cargo run --example pack_icons

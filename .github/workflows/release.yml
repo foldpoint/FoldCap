@@ -12,20 +12,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  macos:
-    name: Publish macOS app
-    runs-on: macos-15
-    timeout-minutes: 40
-    permissions:
-      contents: write
+  verify:
+    name: Verify tag & changelog
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          # 构建号取自提交总数，需要完整历史
-          fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
       - name: Check tag, version and changelog
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -35,7 +29,25 @@ jobs:
           fi
           awk -v heading="## $TAG" '$0 == heading {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
           grep -q '[^[:space:]]' notes.md || { echo "No changelog entry for $TAG"; exit 1; }
-          cat packaging/macos/release-notes.md >> notes.md
+          cat packaging/release-notes.md >> notes.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-notes
+          path: notes.md
+          if-no-files-found: error
+          retention-days: 1
+
+  macos:
+    name: Build macOS (arm64)
+    needs: verify
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 构建号取自提交总数，需要完整历史
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --all-targets --locked
       - run: ./scripts/package-macos.sh
       - name: Verify no absolute home path or username leaks in release binary
@@ -44,11 +56,124 @@ jobs:
             echo "Found leaked local path or username in binary"
             exit 1
           fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-macos-arm64
+          path: |
+            dist/*.dmg
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    name: Build Windows (${{ matrix.arch }})
+    needs: verify
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: x86
+            target: i686-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Fetch and SHA-256 verify VC-LTL5 and YY-Thunks (avoid unverified curl -k)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $deps = Join-Path $env:RUNNER_TEMP "win7-thunks"
+          New-Item -ItemType Directory -Force -Path $deps | Out-Null
+
+          $vcUrl = "https://github.com/Chuyu-Team/VC-LTL5/releases/download/v5.2.2/VC-LTL-Binary.7z"
+          $vcSha = "04AA46A7D2AF655BCF42C4937504525EB7E66A75910ED42FD25A1CDCEC587DF0"
+          $vcArchive = Join-Path $deps "VC-LTL-Binary.7z"
+          $vcDir = Join-Path $deps "VC-LTL-5.2.2"
+          Invoke-WebRequest -Uri $vcUrl -OutFile $vcArchive
+          $actualVc = (Get-FileHash -Algorithm SHA256 -Path $vcArchive).Hash
+          if ($actualVc -ne $vcSha) { throw "VC-LTL5 SHA-256 mismatch: $actualVc" }
+          & 7z x -aoa $vcArchive "-o$vcDir"
+          if ($LASTEXITCODE -ne 0) { throw "7z failed to extract VC-LTL5" }
+
+          $yyUrl = "https://github.com/Chuyu-Team/YY-Thunks/releases/download/v1.1.7/YY-Thunks-Objs.zip"
+          $yySha = "C3066F3F074EBC2A89B2DEF5F427BDEA238DEE17349D2BAB579AF519781691AB"
+          $yyArchive = Join-Path $deps "YY-Thunks-Objs.zip"
+          $yyDir = Join-Path $deps "YY-Thunks-1.1.7"
+          Invoke-WebRequest -Uri $yyUrl -OutFile $yyArchive
+          $actualYy = (Get-FileHash -Algorithm SHA256 -Path $yyArchive).Hash
+          if ($actualYy -ne $yySha) { throw "YY-Thunks SHA-256 mismatch: $actualYy" }
+          & 7z x -aoa $yyArchive "-o$yyDir"
+          if ($LASTEXITCODE -ne 0) { throw "7z failed to extract YY-Thunks" }
+
+          "VC_LTL=$vcDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "YY_THUNKS=$yyDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - run: cargo test --locked --target ${{ matrix.target }} --features win7
+      - name: Build, audit and package Windows portable zip
+        shell: pwsh
+        run: ./scripts/package-windows.ps1 -Target ${{ matrix.target }} -Arch ${{ matrix.arch }}
+      - name: Smoke test extracted Windows release package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Get-ChildItem dist/FoldCap-*-windows-${{ matrix.arch }}.zip | Select-Object -First 1
+          $verify = Join-Path $env:RUNNER_TEMP "verify-${{ matrix.arch }}"
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $verify -Force
+          $root = Get-ChildItem $verify -Directory | Select-Object -First 1
+          $appOut = & (Join-Path $root.FullName 'FoldCap.exe') info
+          if ($LASTEXITCODE -ne 0) { throw "FoldCap.exe info exited with $LASTEXITCODE" }
+          $appInfo = ($appOut | Out-String) | ConvertFrom-Json
+          if ($appInfo.binary -ne 'foldcap' -or $appInfo.schema_version -ne 1) {
+            throw "FoldCap.exe info returned unexpected payload"
+          }
+          $cliOut = & (Join-Path $root.FullName 'bin\foldcap.exe') info
+          if ($LASTEXITCODE -ne 0) { throw "bin\foldcap.exe info exited with $LASTEXITCODE" }
+          $cliInfo = ($cliOut | Out-String) | ConvertFrom-Json
+          if ($cliInfo.binary -ne 'foldcap' -or $cliInfo.schema_version -ne 1) {
+            throw "bin\foldcap.exe info returned unexpected payload"
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-windows-${{ matrix.arch }}
+          path: |
+            dist/*-windows-${{ matrix.arch }}.zip
+            dist/*-windows-${{ matrix.arch }}.zip.sha256
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish GitHub Release
+    needs: [verify, macos, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: release-stage
+      - name: Collect and verify all release assets
+        run: |
+          mkdir -p release-assets
+          cp release-stage/release-macos-arm64/* release-assets/
+          cp release-stage/release-windows-x64/* release-assets/
+          cp release-stage/release-windows-x86/* release-assets/
+          ls -la release-assets
+          for pattern in "*.dmg" "*.dmg.sha256" "*-windows-x64.zip" "*-windows-x64.zip.sha256" "*-windows-x86.zip" "*-windows-x86.zip.sha256"; do
+            compgen -G "release-assets/$pattern" >/dev/null || { echo "Missing asset matching $pattern"; exit 1; }
+          done
       - name: Create GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           options=()
           case "$TAG" in *-*) options+=(--prerelease) ;; esac
-          gh release create "$TAG" dist/*.dmg dist/*.sha256 \
-            --verify-tag --title "FoldCap $TAG" --notes-file notes.md ${options[@]+"${options[@]}"}
+          gh release create "$TAG" release-assets/* \
+            --verify-tag --title "FoldCap $TAG" \
+            --notes-file release-stage/release-notes/notes.md ${options[@]+"${options[@]}"}

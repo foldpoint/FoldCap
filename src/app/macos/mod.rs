@@ -10,7 +10,7 @@ use std::ptr::NonNull;
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
-use global_hotkey::hotkey::{HotKey, Modifiers};
+use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -27,7 +27,7 @@ use objc2_foundation::{
 };
 
 use self::settings_window::{Permissions, SettingsWindow};
-use super::hotkey;
+use super::hotkey::{self, Modifiers};
 use super::settings::Settings;
 use crate::platform;
 
@@ -280,12 +280,13 @@ impl AppDelegate {
         let ivars = self.ivars();
         self.unregister_hotkey();
         let wanted = hotkey::parse_or_default(&ivars.settings.borrow().hotkey);
+        let gh_hotkey = wanted.to_global_hotkey();
         let ok = ivars
             .hotkeys
             .as_ref()
-            .is_some_and(|m| m.register(wanted).is_ok());
+            .is_some_and(|m| m.register(gh_hotkey).is_ok());
         if ok {
-            ivars.registered.set(Some(wanted));
+            ivars.registered.set(Some(gh_hotkey));
         }
         if let Some(item) = ivars.capture_item.get() {
             let text = if ok {

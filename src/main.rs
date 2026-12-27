@@ -1,3 +1,5 @@
+#![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -121,8 +123,8 @@ enum Commands {
         #[arg(long)]
         delete_after_load: bool,
     },
-    /// 常驻菜单栏，用全局快捷键截图（双击 FoldCap.app 时自动进入）
-    #[cfg(target_os = "macos")]
+    /// 常驻菜单栏 / 系统托盘，用全局快捷键截图（双击应用时自动进入）
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     App,
     /// 枚举当前所有显示器（JSON）
     Monitors,
@@ -144,14 +146,40 @@ enum Commands {
     },
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn run_app() -> ExitCode {
     match foldcap::app::run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("{err}");
+            #[cfg(target_os = "windows")]
+            show_windows_fatal_error(&err);
             ExitCode::from(EXIT_RUNTIME_ERR)
         }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn show_windows_fatal_error(message: &str) {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+
+    let title: Vec<u16> = OsStr::new("FoldCap 启动失败")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let body: Vec<u16> = OsStr::new(message)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            body.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
     }
 }
 
@@ -182,6 +210,9 @@ fn emit_error(err: &AppError, json_mode: bool) -> ExitCode {
 
 fn main() -> ExitCode {
     platform::init_process();
+    if std::env::args_os().len() > 1 {
+        platform::attach_parent_console_if_needed();
+    }
     let cli = match Cli::try_parse() {
         Ok(c) => c,
         Err(err) => {
@@ -208,9 +239,9 @@ fn main() -> ExitCode {
     };
 
     match cli.command {
-        #[cfg(target_os = "macos")]
-        None if foldcap::app::launched_from_bundle() => run_app(),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        None if foldcap::app::launched_as_app() => run_app(),
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         Some(Commands::App) => run_app(),
         None => run_gui(
             None,

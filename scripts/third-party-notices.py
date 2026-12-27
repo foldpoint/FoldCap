@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""汇总随二进制分发的 Rust 依赖及其许可证原文，写到标准输出。
+"""汇总随二进制分发的 Rust 依赖及其许可证原文，写到标准输出或 --output 指定文件。
 
-用法：third-party-notices.py <target-triple>
+用法：third-party-notices.py <target-triple> [--output <path>]
 """
 
+import argparse
 import json
 import re
 import subprocess
@@ -33,17 +34,17 @@ def runtime_packages(target: str) -> list[dict]:
     return sorted(packages, key=lambda p: (p["name"], p["version"]))
 
 
-def main() -> None:
-    packages = runtime_packages(sys.argv[1])
+def build_notices(target: str) -> str:
+    packages = runtime_packages(target)
     texts: dict[str, list[str]] = {}
     without_text = []
-    print("FoldCap includes the following third-party components.\n")
+    lines = ["FoldCap includes the following third-party components.\n"]
     for package in packages:
         name = f"{package['name']} {package['version']}"
         if not package["license"] and not package["license_file"]:
             sys.exit(f"missing license metadata: {name}")
         source = package["repository"] or package["homepage"] or "https://crates.io"
-        print(f"- {name} ({package['license'] or 'see text below'}) {source}")
+        lines.append(f"- {name} ({package['license'] or 'see text below'}) {source}")
         files = [
             f
             for f in sorted(Path(package["manifest_path"]).parent.iterdir())
@@ -55,13 +56,29 @@ def main() -> None:
         if not files:
             without_text.append(name)
     if without_text:
-        print("\nNo license file is shipped in these packages; the license named above applies:")
-        print("  " + ", ".join(without_text))
+        lines.append("\nNo license file is shipped in these packages; the license named above applies:")
+        lines.append("  " + ", ".join(without_text))
     for text, names in texts.items():
-        print("\n" + "=" * 78)
-        print("Applies to: " + ", ".join(dict.fromkeys(names)))
-        print("=" * 78 + "\n")
-        print(text)
+        lines.append("\n" + "=" * 78)
+        lines.append("Applies to: " + ", ".join(dict.fromkeys(names)))
+        lines.append("=" * 78 + "\n")
+        lines.append(text)
+    return "\n".join(lines) + "\n"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("target", help="Rust target triple")
+    parser.add_argument("--output", "-o", help="Write UTF-8 output to file instead of stdout")
+    args = parser.parse_args()
+
+    content = build_notices(args.target)
+    if args.output:
+        Path(args.output).write_text(content, encoding="utf-8", newline="\n")
+    else:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
+        sys.stdout.write(content)
 
 
 if __name__ == "__main__":
