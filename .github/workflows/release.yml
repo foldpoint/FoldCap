@@ -130,12 +130,14 @@ jobs:
           if ($appInfo.binary -ne 'foldcap' -or $appInfo.schema_version -ne 1) {
             throw "FoldCap.exe info returned unexpected payload"
           }
+          Write-Host "FoldCap.exe info OK (os=$($appInfo.os), arch=$($appInfo.arch))"
           $cliOut = & (Join-Path $root.FullName 'bin\foldcap.exe') info
           if ($LASTEXITCODE -ne 0) { throw "bin\foldcap.exe info exited with $LASTEXITCODE" }
           $cliInfo = ($cliOut | Out-String) | ConvertFrom-Json
           if ($cliInfo.binary -ne 'foldcap' -or $cliInfo.schema_version -ne 1) {
             throw "bin\foldcap.exe info returned unexpected payload"
           }
+          Write-Host "bin\foldcap.exe info OK"
       - uses: actions/upload-artifact@v7
         with:
           name: release-windows-${{ matrix.arch }}
