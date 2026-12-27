@@ -115,6 +115,7 @@ jobs:
           if ($appInfo.binary -ne 'foldcap' -or $appInfo.schema_version -ne 1) {
             throw "FoldCap.exe info returned unexpected payload"
           }
+          Write-Host "FoldCap.exe info OK (os=$($appInfo.os), arch=$($appInfo.arch))"
 
           $cliOut = & (Join-Path $root.FullName 'bin\foldcap.exe') info
           if ($LASTEXITCODE -ne 0) { throw "bin\foldcap.exe info exited with $LASTEXITCODE" }
@@ -122,14 +123,17 @@ jobs:
           if ($cliInfo.binary -ne 'foldcap' -or $cliInfo.schema_version -ne 1) {
             throw "bin\foldcap.exe info returned unexpected payload"
           }
+          Write-Host "bin\foldcap.exe info OK"
 
           $PSNativeCommandUseErrorActionPreference = $false
           $errOut = & (Join-Path $root.FullName 'bin\foldcap.exe') gui --json --quality abc
           $errCode = $LASTEXITCODE
+          $global:LASTEXITCODE = 0
           $errJson = ($errOut | Out-String) | ConvertFrom-Json
           if ($errCode -ne 2 -or $errJson.error_code -ne 'invalid_argument') {
             throw "bin\foldcap.exe failed to preserve exit code 2 / JSON error (code=$errCode)"
           }
+          Write-Host "bin\foldcap.exe exit-code forwarding OK (code=$errCode, error_code=$($errJson.error_code))"
       - name: Check measurement helper and summary with Windows PowerShell
         shell: powershell
         run: |
