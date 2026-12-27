@@ -32,6 +32,12 @@ pub fn init_process() {
     windows::init_dpi_awareness();
 }
 
+/// Windows GUI 子系统主程序带命令行参数启动时，若标准输出未重定向则尝试附着父控制台。
+pub fn attach_parent_console_if_needed() {
+    #[cfg(target_os = "windows")]
+    windows::attach_parent_console_if_needed();
+}
+
 /// 清除当前进程标准流句柄的可继承标志（Windows 拉起分离钉图进程前调用，防止管道泄漏挂死宿主）。
 pub fn disable_stdio_inheritance() {
     #[cfg(target_os = "windows")]

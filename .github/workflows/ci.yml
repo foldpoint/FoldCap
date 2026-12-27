@@ -55,9 +55,11 @@ jobs:
       matrix:
         include:
           - label: x64-win7-compat
+            arch: x64
             target: x86_64-pc-windows-msvc
             features: --features win7
           - label: x86-32bit-win7-compat
+            arch: x86
             target: i686-pc-windows-msvc
             features: --features win7
     steps:
@@ -95,61 +97,38 @@ jobs:
           "VC_LTL=$vcDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "YY_THUNKS=$yyDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - run: cargo test --target ${{ matrix.target }} ${{ matrix.features }}
-      - name: Build Windows release (with remapped paths)
+      - name: Build, audit and package Windows portable zip (with remapped paths)
         shell: pwsh
-        run: |
-          $env:RUSTFLAGS = "--remap-path-prefix=$($env:USERPROFILE)=/builder --remap-path-prefix=$PWD=/foldcap"
-          cargo build --release --target ${{ matrix.target }} ${{ matrix.features }}
-      - name: Audit Win7 PE static imports (block Win8/10-only and WinRT symbols)
+        run: ./scripts/package-windows.ps1 -Target ${{ matrix.target }} -Arch ${{ matrix.arch }}
+      - name: Smoke test extracted Windows app and CLI proxy
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $exe = "target/${{ matrix.target }}/release/foldcap.exe"
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          $dumpbin = Get-ChildItem -Path "$vsPath\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe | Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1 -ExpandProperty FullName
-          if (-not $dumpbin) { throw "dumpbin.exe not found" }
-          $imports = & $dumpbin /imports $exe | Out-String
-          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($imports)) {
-            throw "dumpbin /imports failed or returned empty output"
+          $zip = Get-ChildItem dist/FoldCap-*-windows-${{ matrix.arch }}.zip | Select-Object -First 1
+          $verify = Join-Path $env:RUNNER_TEMP "verify-${{ matrix.arch }}"
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $verify -Force
+          $root = Get-ChildItem $verify -Directory | Select-Object -First 1
+
+          $appOut = & (Join-Path $root.FullName 'FoldCap.exe') info
+          if ($LASTEXITCODE -ne 0) { throw "FoldCap.exe info exited with $LASTEXITCODE" }
+          $appInfo = ($appOut | Out-String) | ConvertFrom-Json
+          if ($appInfo.binary -ne 'foldcap' -or $appInfo.schema_version -ne 1) {
+            throw "FoldCap.exe info returned unexpected payload"
           }
-          Write-Host "=== PE Imported DLLs ==="
-          $imports -split "`n" | Where-Object { $_ -match '\.dll\s*$' } | ForEach-Object { Write-Host $_.Trim() }
-          $forbidden = @(
-            'ProcessPrng',
-            'WaitOnAddress',
-            'WakeByAddressSingle',
-            'WakeByAddressAll',
-            'GetSystemTimePreciseAsFileTime',
-            'GetDpiForWindow',
-            'GetDpiForSystem',
-            'SetProcessDpiAwarenessContext',
-            'SetThreadDpiAwarenessContext',
-            'WindowsCreateString',
-            'RoOriginateErrorW',
-            'Shcore.dll',
-            'combase.dll',
-            'api-ms-win-core-synch-l1-2-0.dll',
-            'api-ms-win-core-winrt',
-            'api-ms-win-shcore'
-          )
-          $hits = @()
-          foreach ($sym in $forbidden) {
-            if ($imports -match [regex]::Escape($sym)) { $hits += $sym }
+
+          $cliOut = & (Join-Path $root.FullName 'bin\foldcap.exe') info
+          if ($LASTEXITCODE -ne 0) { throw "bin\foldcap.exe info exited with $LASTEXITCODE" }
+          $cliInfo = ($cliOut | Out-String) | ConvertFrom-Json
+          if ($cliInfo.binary -ne 'foldcap' -or $cliInfo.schema_version -ne 1) {
+            throw "bin\foldcap.exe info returned unexpected payload"
           }
-          if ($hits.Count -gt 0) {
-            Write-Error "Forbidden Win8/10-only static imports detected for Win7 build: $($hits -join ', ')"
-            exit 1
-          }
-      - name: Verify no absolute user profile path leaks in Windows binary
-        shell: pwsh
-        run: |
-          $exe = "target/${{ matrix.target }}/release/foldcap.exe"
-          $bytes = [System.IO.File]::ReadAllBytes($exe)
-          $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
-          if ($ascii -match [regex]::Escape($env:USERPROFILE)) {
-            Write-Error "Found leaked USERPROFILE path in Windows binary"
-            exit 1
+
+          $PSNativeCommandUseErrorActionPreference = $false
+          $errOut = & (Join-Path $root.FullName 'bin\foldcap.exe') gui --json --quality abc
+          $errCode = $LASTEXITCODE
+          $errJson = ($errOut | Out-String) | ConvertFrom-Json
+          if ($errCode -ne 2 -or $errJson.error_code -ne 'invalid_argument') {
+            throw "bin\foldcap.exe failed to preserve exit code 2 / JSON error (code=$errCode)"
           }
       - name: Check measurement helper and summary with Windows PowerShell
         shell: powershell
@@ -182,6 +161,14 @@ jobs:
             $relative = [IO.Path]::GetRelativePath($kit.FullName, $_.FullName)
             "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)  $relative"
           } | Set-Content kit/SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@v7
+        with:
+          name: foldcap-windows-${{ matrix.arch }}
+          path: |
+            dist/*-windows-${{ matrix.arch }}.zip
+            dist/*-windows-${{ matrix.arch }}.zip.sha256
+          if-no-files-found: error
+          retention-days: 5
       - uses: actions/upload-artifact@v7
         with:
           name: foldcap-bench-${{ matrix.label }}

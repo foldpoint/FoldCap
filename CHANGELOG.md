@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Windows tray app: lives in the system tray, captures on `Alt+A` or tray click, and configures hotkey, save folder, image format, default beautify style and launch at login (`HKCU\...\Run`). 新增 Windows 常驻托盘应用，支持 `Alt+A` 全局快捷键与单击托盘截图，可在原生设置窗口配置快捷键、保存目录、图片格式、默认美化和登录时启动。
+- Windows release packaging: embeds `AppIcon.ico`, version info and Common Controls v6 / DPI manifest, ships portable `x64` and `x86` Win7–11 zip archives with a console CLI proxy (`bin\foldcap.exe`) in GitHub Releases. 补齐 Windows 图标、版本信息与高 DPI 清单嵌入，并在 GitHub Release 中同步发布兼容 Win7–11 的 64 位与 32 位便携压缩包（含命令行代理 `bin\foldcap.exe`）。
+
 ## v0.1.0-alpha.1
 
 First public preview. 首个公开预览版。

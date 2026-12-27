@@ -30,7 +30,7 @@ impl Default for Settings {
         Self {
             hotkey: hotkey::DEFAULT.into(),
             save_to_folder: false,
-            folder: home().join("Pictures").join("FoldCap"),
+            folder: default_pictures_dir().join("FoldCap"),
             format: "png".into(),
             beautify: false,
         }
@@ -38,12 +38,82 @@ impl Default for Settings {
 }
 
 fn home() -> PathBuf {
-    std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from)
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+            return PathBuf::from(profile);
+        }
+        if let (Some(drive), Some(path)) =
+            (std::env::var_os("HOMEDRIVE"), std::env::var_os("HOMEPATH"))
+            && !drive.is_empty()
+            && !path.is_empty()
+        {
+            let mut combined = drive;
+            combined.push(path);
+            return PathBuf::from(combined);
+        }
+        std::env::temp_dir()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map_or_else(std::env::temp_dir, PathBuf::from)
+    }
+}
+
+fn default_pictures_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(dir) = windows_pictures_dir() {
+            return dir;
+        }
+    }
+    home().join("Pictures")
+}
+
+#[cfg(target_os = "windows")]
+fn windows_pictures_dir() -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::MAX_PATH;
+    use windows_sys::Win32::UI::Shell::{CSIDL_MYPICTURES, SHGFP_TYPE_CURRENT, SHGetFolderPathW};
+
+    let mut buf = [0u16; MAX_PATH as usize];
+    // SAFETY: 传入固定长度的可写 UTF-16 缓冲区，调用 Win7+ 原生 SHGetFolderPathW。
+    let hr = unsafe {
+        SHGetFolderPathW(
+            std::ptr::null_mut(),
+            CSIDL_MYPICTURES as i32,
+            std::ptr::null_mut(),
+            SHGFP_TYPE_CURRENT as u32,
+            buf.as_mut_ptr(),
+        )
+    };
+    if hr < 0 {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    if len == 0 {
+        return None;
+    }
+    Some(PathBuf::from(OsString::from_wide(&buf[..len])))
 }
 
 impl Settings {
     pub fn default_path() -> PathBuf {
-        home().join("Library/Application Support/FoldCap/settings.json")
+        #[cfg(target_os = "windows")]
+        {
+            let base = std::env::var_os("APPDATA")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home().join("AppData").join("Roaming"));
+            base.join("FoldCap").join("settings.json")
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            home().join("Library/Application Support/FoldCap/settings.json")
+        }
     }
 
     /// 文件不存在时返回 `None`（首次启动）；内容损坏时使用默认值。

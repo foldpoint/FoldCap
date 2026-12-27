@@ -1,6 +1,7 @@
 use std::fs;
 use std::io::Cursor;
 use std::path::Path;
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
 use image::imageops::FilterType;

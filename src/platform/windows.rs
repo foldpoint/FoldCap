@@ -4,8 +4,10 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Foundation::{
     HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
 };
+use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_UNKNOWN, GetFileType};
 use windows_sys::Win32::System::Console::{
-    GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+    STD_OUTPUT_HANDLE,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -22,10 +24,10 @@ const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: *mut c_void = -4_isize as *mut
 /// 避免 Win7（32/64 位）静态导入缺失入口点；不可用时回退到 Win7 原生 SetProcessDPIAware。
 pub fn init_dpi_awareness() {
     unsafe {
-        let user32 = GetModuleHandleA(b"user32.dll\0".as_ptr());
+        let user32 = GetModuleHandleA(c"user32.dll".as_ptr().cast());
         if !user32.is_null()
             && let Some(proc_ptr) =
-                GetProcAddress(user32, b"SetProcessDpiAwarenessContext\0".as_ptr())
+                GetProcAddress(user32, c"SetProcessDpiAwarenessContext".as_ptr().cast())
         {
             let func: SetProcessDpiAwarenessContextFn = core::mem::transmute(proc_ptr);
             if func(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) != 0 {
@@ -33,6 +35,19 @@ pub fn init_dpi_awareness() {
             }
         }
         let _ = SetProcessDPIAware();
+    }
+}
+
+/// 若以命令行参数直接运行 GUI 子系统主程序且 stdout 未被管道/文件重定向，
+/// 尝试附着到父控制台，方便用户在目录中直接执行 `FoldCap.exe info` 查看输出。
+pub fn attach_parent_console_if_needed() {
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        let has_valid_out =
+            !out.is_null() && out != INVALID_HANDLE_VALUE && GetFileType(out) != FILE_TYPE_UNKNOWN;
+        if !has_valid_out {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
     }
 }
 

@@ -61,7 +61,9 @@ FoldCap is currently at `v0.1.0-alpha.1`. Current platform maturity and boundari
 
 ---
 
-## macOS App
+## Desktop Apps (macOS & Windows)
+
+### macOS App
 
 FoldCap.app lives in the menu bar. Press `⌥A` in any app to capture. The hotkey, save folder, image format, default beautify style and launch at login can be changed in the settings window. 
 
@@ -74,6 +76,15 @@ You can also download the dmg from [Releases](https://github.com/foldpoint/FoldC
 > **First launch**: the app is ad-hoc signed and not notarized by Apple, so macOS blocks it the first time. Try to open it once, then choose **Open Anyway** in **System Settings → Privacy & Security**. If macOS says the app is damaged and you trust the source, run `xattr -rd com.apple.quarantine /Applications/FoldCap.app`.
 >
 > **After an update**: an ad-hoc signature changes with every build, so macOS may stop honoring the earlier Screen Recording grant. Turn FoldCap off and on again in System Settings.
+
+### Windows App (Windows 7 SP1 – Windows 11)
+
+Download the portable archive `FoldCap-*-windows-x64.zip` (64-bit) or `FoldCap-*-windows-x86.zip` (32-bit) from [Releases](https://github.com/foldpoint/FoldCap/releases), or build it locally with `pwsh -File ./scripts/package-windows.ps1`.
+
+- Extract the zip and double-click `FoldCap.exe` to run quietly in the system tray (no console window flash). Press `Alt+A` or click the tray icon to capture, and right-click the tray icon to open the native settings window (hotkey, save folder, image format, default beautify style, launch at login).
+- To use the CLI, Sidecar, or MCP server from cmd / PowerShell, add the extracted `bin` directory to your `PATH` and run `foldcap` (`bin\foldcap.exe` is a lightweight console proxy that synchronously forwards stdio and exit codes).
+
+> **First launch**: binaries are not Authenticode-signed yet, so Windows SmartScreen may warn on the first run. Verify the published SHA-256 first, then choose **More info → Run anyway**.
 
 ---
 
@@ -289,6 +300,10 @@ cargo build --release --target x86_64-pc-windows-msvc --features win7
 
 # 32-bit x86 (automatically links /LARGEADDRESSAWARE):
 cargo build --release --target i686-pc-windows-msvc --features win7
+
+# Package portable Windows zip archives (runs Win7 PE import audit, path-leak check, and writes .zip + .sha256):
+pwsh -File ./scripts/package-windows.ps1 -Target x86_64-pc-windows-msvc -Arch x64
+pwsh -File ./scripts/package-windows.ps1 -Target i686-pc-windows-msvc -Arch x86
 
 # Generate app icon bundle (PNG / .icns / .ico) from assets/foldcap-icon-dark.jpg
 cargo run --example pack_icons
