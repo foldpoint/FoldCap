@@ -23,6 +23,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --all-targets
+      - run: python3 scripts/test-third-party-notices.py
       - name: Build and package FoldCap.app (ad-hoc signed, remapped paths)
         run: ./scripts/package-macos.sh
       - name: Verify no absolute home path or username leaks in release binary
@@ -159,6 +160,9 @@ jobs:
           Copy-Item "target/${{ matrix.target }}/release/foldcap.exe" $kit
           Copy-Item scripts/Measure-FoldCap.ps1, scripts/WindowsBench.cs, scripts/WINDOWS.md, LICENSE $kit
           Copy-Item scripts/licenses $kit -Recurse
+          $verify = Join-Path $env:RUNNER_TEMP "verify-${{ matrix.arch }}"
+          $root = Get-ChildItem $verify -Directory | Select-Object -First 1
+          Copy-Item (Join-Path $root.FullName 'THIRD_PARTY_NOTICES.txt') $kit
           "${{ matrix.target }} $env:GITHUB_SHA" | Set-Content kit/build.txt -Encoding ascii
           $files = Get-ChildItem kit -File -Recurse | Sort-Object FullName
           $files | ForEach-Object {
@@ -195,6 +199,7 @@ jobs:
         run: |
           export RUSTFLAGS="--remap-path-prefix=$HOME=/builder --remap-path-prefix=$PWD=/foldcap"
           cargo build --release
+      - run: python3 scripts/third-party-notices.py x86_64-unknown-linux-gnu -o target/THIRD_PARTY_NOTICES.txt
       - name: Verify no absolute home path or username leaks in Linux binary
         run: |
           if strings target/release/foldcap | grep -E "/Users/|/home/|$(whoami)"; then

@@ -309,7 +309,7 @@ pwsh -File ./scripts/package-windows.ps1 -Target i686-pc-windows-msvc -Arch x86
 cargo run --example pack_icons
 ```
 
-> **Windows 7 预编译产物第三方许可说明**：源码仓采用 Apache-2.0；若启用 `--features win7` 分发 Windows 7 预编译二进制，最终产物会静态链接 [VC-LTL5](https://github.com/Chuyu-Team/VC-LTL5)（EPL-2.0）与 [YY-Thunks](https://github.com/Chuyu-Team/YY-Thunks)（MIT），分发二进制时请随附对应的第三方许可声明。
+[第三方声明](THIRD_PARTY_NOTICES)列出了各平台完整声明的生成方式和包内位置。启用 `--features win7` 的 Windows 包静态链接 [VC-LTL5](https://github.com/Chuyu-Team/VC-LTL5)（EPL-2.0）与 [YY-Thunks](https://github.com/Chuyu-Team/YY-Thunks)（MIT）。
 
 > **macOS 权限说明**：
 > - **录屏与系统录音**（必需）：系统设置 → 隐私与安全性 → 录屏与系统录音 → 允许终端或宿主应用后重启。

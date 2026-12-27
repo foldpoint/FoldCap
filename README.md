@@ -309,7 +309,7 @@ pwsh -File ./scripts/package-windows.ps1 -Target i686-pc-windows-msvc -Arch x86
 cargo run --example pack_icons
 ```
 
-> **Third-party notice for Windows 7 binaries**: Source code is licensed under Apache-2.0. When distributing prebuilt binaries compiled with `--features win7`, the resulting executable statically links [VC-LTL5](https://github.com/Chuyu-Team/VC-LTL5) (EPL-2.0) and [YY-Thunks](https://github.com/Chuyu-Team/YY-Thunks) (MIT); include corresponding third-party notices with binary releases.
+[Third-party notices](THIRD_PARTY_NOTICES) describe how to generate the full license list and where to find it in each release. Windows packages built with `--features win7` statically link [VC-LTL5](https://github.com/Chuyu-Team/VC-LTL5) (EPL-2.0) and [YY-Thunks](https://github.com/Chuyu-Team/YY-Thunks) (MIT).
 
 > **macOS permissions**:
 > - **Screen & System Audio Recording** (required): System Settings → Privacy & Security → Screen & System Audio Recording → allow your terminal or host app, then restart it.

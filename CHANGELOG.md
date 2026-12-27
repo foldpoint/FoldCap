@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Release notices now include Rust standard library notices, missing crate licenses and the Windows 7 compatibility libraries when enabled. Packaging fails on missing license text. 发行包补充 Rust 标准库声明、缺失的 crate 许可和按需启用的 Windows 7 兼容库声明。缺少许可原文时打包失败。
+
 ## v0.1.0-alpha.3
 
 First Windows preview. 首个 Windows 预览版。

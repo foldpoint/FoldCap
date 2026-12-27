@@ -142,7 +142,7 @@ try {
             Copy-Item -LiteralPath 'scripts/licenses' -Destination (Join-Path $stageDir 'licenses') -Recurse
         }
 
-        # 生成第三方 Rust 依赖许可声明（跳过 WindowsApps 存根，自动选择可用 Python 3）
+        # 生成第三方许可声明（跳过 WindowsApps 存根，自动选择可用 Python 3）
         $noticesPath = Join-Path $stageDir 'THIRD_PARTY_NOTICES.txt'
         $pythonCmd = $null
         $pythonArgs = @()
@@ -165,7 +165,11 @@ try {
         if (-not $pythonCmd) {
             throw 'Python 3 not found; required to generate THIRD_PARTY_NOTICES.txt'
         }
-        & $pythonCmd @($pythonArgs + @('scripts/third-party-notices.py', $Target, '--output', $noticesPath))
+        $pythonArgs += @('scripts/third-party-notices.py', $Target, '--output', $noticesPath)
+        if (-not [string]::IsNullOrWhiteSpace($Features)) {
+            $pythonArgs += @('--features', $Features)
+        }
+        & $pythonCmd @pythonArgs
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $noticesPath)) {
             throw 'Failed to generate THIRD_PARTY_NOTICES.txt'
         }

@@ -1,0 +1,58 @@
+FoldCap third-party notices / 第三方声明
+=======================================
+
+FoldCap is distributed under Apache-2.0 (see LICENSE). Each binary has its
+own dependency list. Keep the generated THIRD_PARTY_NOTICES.txt with it.
+
+Where to find the full notices / 完整声明位置
+---------------------------------------------
+
+macOS   Run ./scripts/package-macos.sh. Inside the DMG, open
+        FoldCap.app/Contents/Resources/THIRD_PARTY_NOTICES.txt.
+Windows Run ./scripts/package-windows.ps1. The portable ZIP contains
+        THIRD_PARTY_NOTICES.txt alongside FoldCap.exe. The default win7
+        build also ships licenses/VC-LTL5.txt and licenses/YY-Thunks.txt.
+Linux   For a local build, generate the file below and keep it alongside
+        the executable. There is no prebuilt Linux package.
+
+Regenerating notices / 单独生成声明
+-----------------------------------
+
+Run from the repository root after building with Cargo.lock. Use the same
+Rust toolchain, target and features as the binary. The generator uses
+Python 3.9+ and offline Cargo metadata. Replace the triple for Intel Macs,
+32-bit Windows (i686-pc-windows-msvc) or other targets as appropriate.
+
+  python3 scripts/third-party-notices.py aarch64-apple-darwin -o THIRD_PARTY_NOTICES.txt
+  python scripts/third-party-notices.py x86_64-pc-windows-msvc --features win7 -o THIRD_PARTY_NOTICES.txt
+  python3 scripts/third-party-notices.py x86_64-unknown-linux-gnu -o THIRD_PARTY_NOTICES.txt
+
+Omit --features win7 for Windows builds without the compatibility libraries.
+Only Windows builds with win7 statically link the following components.
+
+  VC-LTL5 v5.2.2 (EPL-2.0)
+  https://github.com/Chuyu-Team/VC-LTL5/releases/tag/v5.2.2
+  https://github.com/Chuyu-Team/VC-LTL5/archive/refs/tags/v5.2.2.zip
+
+  YY-Thunks v1.1.7 (MIT)
+  https://github.com/Chuyu-Team/YY-Thunks/releases/tag/v1.1.7
+  https://github.com/Chuyu-Team/YY-Thunks/archive/refs/tags/v1.1.7.zip
+
+Sources / 原文来源
+------------------
+
+The generator reads COPYRIGHT-library.html and license texts from
+share/doc/rust under the build compiler's sysroot. These files are part
+of the rustc component. A missing required file stops packaging.
+
+Crate archives supply most texts. scripts/crate-licenses/sources.json maps
+exact package versions to checked-in supplements and their sources. It
+records when upstream published full terms only after the release. For
+dispatch 0.2.0 the release declares MIT but supplies no copyright notice
+or license file. The generated notices identify the manifest author and
+include the standard SPDX MIT text with its placeholders left intact.
+
+请在构建后使用同一工具链、目标平台和特性运行上面的命令。生成过程离线完成。
+macOS 声明位于应用包的 Contents/Resources 目录，Windows 声明与 FoldCap.exe
+同级，Linux 自行构建时请将声明放在程序旁。未启用 win7 时省略对应参数。
+补充原文按组件和版本固定，来源和缺少独立版权行的情况见上述清单。
