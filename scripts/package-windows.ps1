@@ -49,6 +49,17 @@ try {
         }
     }
 
+    # PE32 和 PE32+ 的 Subsystem 均位于可选头偏移 68。主程序使用 GUI，命令行代理使用控制台。
+    foreach ($bin in @($appExe, $cliExe)) {
+        $bytes = [System.IO.File]::ReadAllBytes($bin)
+        $peOffset = [BitConverter]::ToInt32($bytes, 0x3c)
+        $subsystem = [BitConverter]::ToUInt16($bytes, $peOffset + 24 + 68)
+        $expected = if ($bin -eq $appExe) { 2 } else { 3 }
+        if ($subsystem -ne $expected) {
+            throw "Unexpected PE subsystem for $bin (found $subsystem, expected $expected)"
+        }
+    }
+
     # 启用 win7 垫片时强制执行 PE 静态导入表审计，阻断 Win8/10 专用与 WinRT 符号
     if ($Features -split '[,\s]+' -contains 'win7') {
         $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"

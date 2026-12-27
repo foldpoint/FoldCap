@@ -1,6 +1,6 @@
 [package]
 name = "foldcap"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 edition = "2024"
 rust-version = "1.89"
 authors = ["Foldpoint"]
@@ -78,7 +78,8 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
-thunk-rs = { version = "0.3", default-features = false, features = ["win7"], optional = true }
+# lib 保留兼容垫片，避免 thunk-rs 强制两个程序都使用控制台子系统。
+thunk-rs = { version = "0.3.5", default-features = false, features = ["win7", "lib"], optional = true }
 
 [profile.release]
 opt-level = "z"

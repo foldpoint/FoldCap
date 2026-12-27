@@ -124,9 +124,9 @@ jobs:
           $verify = Join-Path $env:RUNNER_TEMP "verify-${{ matrix.arch }}"
           Expand-Archive -LiteralPath $zip.FullName -DestinationPath $verify -Force
           $root = Get-ChildItem $verify -Directory | Select-Object -First 1
-          $appOut = & (Join-Path $root.FullName 'FoldCap.exe') info
+          $appOut = & (Join-Path $root.FullName 'FoldCap.exe') info | Out-String
           if ($LASTEXITCODE -ne 0) { throw "FoldCap.exe info exited with $LASTEXITCODE" }
-          $appInfo = ($appOut | Out-String) | ConvertFrom-Json
+          $appInfo = $appOut | ConvertFrom-Json
           if ($appInfo.binary -ne 'foldcap' -or $appInfo.schema_version -ne 1) {
             throw "FoldCap.exe info returned unexpected payload"
           }

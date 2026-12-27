@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## v0.1.0-alpha.2
+## v0.1.0-alpha.3
 
 First Windows preview. 首个 Windows 预览版。
 
