@@ -115,7 +115,8 @@ foldcap pin --file ./screenshot.png --x=-1200 --y=120
 | **Double-click text / `Delete`** | Edit text again / delete the selected annotation |
 | **`P` / `Shift+P`** | Toggle **rounded gradient & multi-layer shadow beautify** / cycle `Ocean · Sunset · Aurora · Slate` presets |
 | **`F`** | Confirm and **Pin** the capture in place as a detached floating window (non-blocking for host pipes) |
-| **`Z` / `Cmd+Z` / Right-click** | Undo the last add, edit, move or delete (right-click with nothing to undo resets the selection or cancels) |
+| **`Z` / `Ctrl/Cmd+Z` / Right-click** | Undo the last add, edit, move or delete (right-click with nothing to undo resets the selection or cancels) |
+| **`Ctrl/Cmd+Shift+Z` / `Ctrl/Cmd+Y`** | Redo the last undone annotation edit |
 | **`Enter` / Double-click selection** | Confirm & output (`exit 0`) |
 | **`Esc`** | While annotating, return to moving the selection; press again to cancel (`exit 10`) |
 
@@ -339,7 +340,7 @@ cargo run --example pack_icons
 - [x] **`v0.1.0-alpha.1`** · Core macOS capture & overlay loop (snapping, magnifier, vector/IME annotations, beautify, floating Pin), versioned Sidecar protocol & exit codes, hardened MCP server, Windows 7 `x64`/`i686` compatibility pipeline & CI PE import audit
 - [x] **`v0.1.0-alpha.3`** · Windows tray app, embedded icon and manifest, CLI proxy and x64 / x86 portable ZIPs
 - [ ] **`v0.1.0`** · Pure overlay state machine + dirty-region caching, async AX worker thread, unified coordinate space, Windows 10/11 & Win7 `x64`/`x86` physical/VM QA
-- [ ] **`v0.2.0`** · Windows `IUIAutomation` control snapping, user configuration file, redo, Linux X11 interactive QA, official Rust MCP SDK adoption
+- [ ] **`v0.2.0`** · Windows `IUIAutomation` control snapping, user configuration file, Linux X11 interactive QA, official Rust MCP SDK adoption
 - [ ] **`v0.3.0`** · Windows installer, scrolling long screenshots
 - [ ] **`v0.4.0`** · Optional system / offline OCR and lightweight screen recording / GIF export
 
