@@ -1,18 +1,17 @@
 # Changelog
 
-## Unreleased
+## v0.1.0-alpha.4
+
+Windows startup and Windows 7 preview for real-machine testing. 面向真机测试的 Windows 启动与 Win7 兼容预览版。
 
 - Windows overlay snapping queries each window's frame once and looks up app names on hover after the first frame, caching them by process. Windows 遮罩吸边只查询一次各窗口的 DWM 边界，首帧提交后再按悬停需要读取应用名，并按进程缓存。
-
 - Window snapping falls back to `GetWindowRect` when DWM bounds are unavailable or empty, including on Windows 7 with desktop composition disabled. DWM 边界不可用或为空时，窗口吸边改用 `GetWindowRect`，兼容关闭桌面合成的 Windows 7。
-
 - Redo annotation edits with `Ctrl/Cmd+Shift+Z` or `Ctrl/Cmd+Y`. 新增标注重做快捷键 `Ctrl/Cmd+Shift+Z` 和 `Ctrl/Cmd+Y`。
-
 - Successful `gui --json` captures add `process_start_to_overlay_ms` from OS process creation to the first overlay frame, or `null` when unavailable. `gui --json` 截图成功时新增从系统创建进程到遮罩首帧的耗时，无法测量时返回 `null`。`overlay_ready_ms` 含义不变，协议版本仍为 1。
-
 - `foldcap gui --instant` confirms a valid drag or snapped click on release and skips annotation. 新增 `foldcap gui --instant`，框选有效区域或单击吸附目标后松开左键即完成，跳过标注。
-
 - Release notices now include Rust standard library notices, missing crate licenses and the Windows 7 compatibility libraries when enabled. Packaging fails on missing license text. 发行包补充 Rust 标准库声明、缺失的 crate 许可和按需启用的 Windows 7 兼容库声明。缺少许可原文时打包失败。
+
+Windows interaction and overlay startup time have not been verified on real machines, including Windows 7 SP1. Windows 交互和遮罩启动耗时尚未经真机验证，包括 Windows 7 SP1。
 
 ## v0.1.0-alpha.3
 

@@ -10,7 +10,7 @@
 零 WebView · 零 Qt · 纯 Rust 单二进制 · 窗口与控件吸边 · 矢量与中文 IME 标注 · 圆角阴影美化 · 悬浮钉图 · 内置 MCP Server
 
 <p>
-  <img alt="Version" src="https://img.shields.io/badge/version-0.1.0--alpha.3-df4b2a?style=flat-square" />
+  <img alt="Version" src="https://img.shields.io/badge/version-0.1.0--alpha.4-df4b2a?style=flat-square" />
   <img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-1f232b?style=flat-square" />
   <img alt="Language" src="https://img.shields.io/badge/built%20with-Rust-df4b2a?style=flat-square" />
   <img alt="Platforms" src="https://img.shields.io/badge/platforms-macOS%2012.3%2B%20%7C%20Win7--11%20(x64%2Fx86)%20%7C%20Linux-1f232b?style=flat-square" />
@@ -21,7 +21,7 @@
   <a href="README.md">English</a> | <strong>简体中文</strong>
 </p>
 
-<sub><strong>Foldpoint</strong> 出品（`foldpoint/FoldCap`） · 早期预览版（`v0.1.0-alpha.3`）</sub>
+<sub><strong>Foldpoint</strong> 出品（`foldpoint/FoldCap`） · 早期预览版（`v0.1.0-alpha.4`）</sub>
 
 </div>
 
@@ -37,7 +37,7 @@
 
 **FoldCap** 将**原生交互截图**、**版本化 Sidecar CLI 协议**与 **AI Agent MCP Server** 收敛进同一个纯 Rust 单二进制中：
 
-| 维度 | 闭源原生截图工具 | 开源桌面截图工具（Flameshot / Snow Shot） | WebView 自研覆盖窗 | **FoldCap (`v0.1.0-alpha.3`)** |
+| 维度 | 闭源原生截图工具 | 开源桌面截图工具（Flameshot / Snow Shot） | WebView 自研覆盖窗 | **FoldCap (`v0.1.0-alpha.4`)** |
 |---|---|---|---|---|
 | **开源协议** | 闭源付费 | 多为 **GPLv3** | 内部私有 | **Apache-2.0（宽松许可 + 专利授权）** |
 | **目标平台** | 多为单平台 | Flameshot: Win/Mac/Linux；Snow Shot: Win/macOS 15+ | 各端割裂维护 | **macOS 12.3+、Windows 7–11（x64/x86）、Linux** |
@@ -49,7 +49,7 @@
 
 ## 平台支持
 
-当前版本为 `v0.1.0-alpha.3`，各平台支持状态与边界如下：
+当前版本为 `v0.1.0-alpha.4`，各平台支持状态与边界如下：
 
 | 平台 | 状态 | 架构 | 说明 |
 |---|---|---|---|
@@ -295,7 +295,7 @@ out, err := cmd.Output()
 
 运行 `cargo run --release --example text_bench -- sample.png`，无需录屏权限。以上为 macOS arm64 上 5 个新进程的中位数，使用 `Hiragino Sans GB.ttc`，未清理系统文件缓存。空串测量触发加载，随后绘制一行中文提示。RSS 在加载前、加载后、首绘后分别为 9.33、9.56、10.39 MiB。示例只在 macOS 采集 RSS，首绘后才生成对比图。
 
-### 已知限制（`v0.1.0-alpha.3`）
+### 已知限制（`v0.1.0-alpha.4`）
 
 1. **字体与内存**：首次使用时只读映射系统字体，32 位进程仍需预留与文件等大的连续虚拟地址空间。首次绘制每个字号的字形时同步光栅化，最多缓存 1,024 个字形、2 MiB 覆盖率数据。Windows（含 Win7 x86/x64）和 Linux 的耗时与内存尚未实测。
 2. **交互模块重绘开销**：`src/ui/overlay.rs` 当前仍为单体实现且整屏重绘，`v0.1.0` 将拆出纯状态机、补充脏区重绘缓存与交互回归单测。
@@ -339,6 +339,7 @@ cargo run --example pack_icons
 
 - [x] **`v0.1.0-alpha.1`** · macOS 核心原型闭环（抓屏、交互遮罩、矢量与中文 IME 标注、圆角美化、悬浮钉图）、版本化 Sidecar 协议与退出码、安全加固 MCP Server、Windows 7 `x64`/`i686` 兼容构建线与 CI PE 静态导入审计
 - [x] **`v0.1.0-alpha.3`** · Windows 托盘应用、图标与清单嵌入、命令行代理和 x64 / x86 便携包
+- [x] **`v0.1.0-alpha.4`** · 精简 Windows 遮罩启动、兼容 Win7 关闭桌面合成时的吸边、重做与 `gui --instant`
 - [ ] **`v0.1.0`** · 拆分 `overlay.rs` 纯状态机与脏区重绘、异步 AX 控件查询、统一跨屏坐标系、Windows 10/11 & Win7 32/64 位实机/VM 交互验收
 - [ ] **`v0.2.0`** · Windows `IUIAutomation` 控件吸边、用户配置文件、Linux X11 实机验收、MCP 接入官方 Rust SDK
 - [ ] **`v0.3.0`** · Windows 安装包、滚动长截图

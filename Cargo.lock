@@ -720,7 +720,7 @@ dependencies = [
 
 [[package]]
 name = "foldcap"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "ab_glyph",
  "arboard",
