@@ -245,7 +245,21 @@ pub fn freeze_all_monitors() -> Result<(Vec<FrozenMonitor>, u64, u64), AppError>
     ensure_screen_recording_permission()?;
 
     let t_win = Instant::now();
-    let all_windows = list_windows(false).unwrap_or_default();
+    #[cfg(windows)]
+    let all_windows = platform::windows_snap::list_snap_windows();
+    #[cfg(not(windows))]
+    let all_windows: Vec<_> = list_windows(false)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|w| SnapWindow {
+            id: w.id,
+            pid: w.pid,
+            app_name: w.app_name,
+            title: w.title,
+            rect: Rect::new(w.x, w.y, w.width, w.height),
+            z_order: w.z,
+        })
+        .collect();
     let windows_ms = t_win.elapsed().as_millis() as u64;
 
     let t_grab = Instant::now();
@@ -288,20 +302,15 @@ pub fn freeze_all_monitors() -> Result<(Vec<FrozenMonitor>, u64, u64), AppError>
 
         let mut snap_windows = Vec::new();
         for w in &all_windows {
-            let wr = Rect::new(w.x, w.y, w.width, w.height);
-            if let Some(inter) = mon_rect.intersect(&wr) {
+            if let Some(inter) = mon_rect.intersect(&w.rect) {
                 let rel_x = ((inter.x - info.x) as f64 * scale_x).round() as i32;
                 let rel_y = ((inter.y - info.y) as f64 * scale_y).round() as i32;
                 let rel_w = (inter.width as f64 * scale_x).round().max(1.0) as u32;
                 let rel_h = (inter.height as f64 * scale_y).round().max(1.0) as u32;
                 snap_windows.push(SnapWindow {
-                    id: w.id,
-                    pid: w.pid,
-                    app_name: w.app_name.clone(),
-                    title: w.title.clone(),
                     rect: Rect::new(rel_x, rel_y, rel_w, rel_h)
                         .clamp_to(image.width(), image.height()),
-                    z_order: w.z,
+                    ..w.clone()
                 });
             }
         }

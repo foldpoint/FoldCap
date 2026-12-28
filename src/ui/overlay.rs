@@ -283,7 +283,11 @@ struct OverlayApp {
 
     panes: HashMap<WindowId, MonitorPane>,
     #[cfg(windows)]
-    bench_presented: Option<std::collections::HashSet<WindowId>>,
+    presented: std::collections::HashSet<WindowId>,
+    #[cfg(windows)]
+    bench: bool,
+    #[cfg(windows)]
+    app_names: HashMap<u32, String>,
     owner: Option<WindowId>,
     selection: Option<Rect>,
     hovered_window: Option<(WindowId, SnapWindow)>,
@@ -789,10 +793,33 @@ impl OverlayApp {
     }
 
     fn refresh_hover_snap(&mut self, window_id: WindowId, pt: Point, force_ax: bool) {
-        let hit_win = self
-            .panes
-            .get(&window_id)
-            .and_then(|p| find_snap_window(&p.snap_windows_surf, pt.x, pt.y).cloned());
+        // 鼠标事件可能早于重绘请求。先提交各屏首帧，以免快速单击时选中尚未按应用名过滤的窗口。
+        #[cfg(windows)]
+        if self.presented.len() < self.panes.len() {
+            let pending: Vec<_> = self
+                .panes
+                .keys()
+                .copied()
+                .filter(|id| !self.presented.contains(id))
+                .collect();
+            for id in pending {
+                self.render_pane(id);
+            }
+        }
+
+        let hit_win = self.panes.get(&window_id).and_then(|p| {
+            #[cfg(windows)]
+            if self.presented.len() == self.panes.len() {
+                return platform::windows_snap::hover_window(
+                    &p.snap_windows_surf,
+                    pt.x,
+                    pt.y,
+                    &mut self.app_names,
+                    platform::windows_snap::app_name,
+                );
+            }
+            find_snap_window(&p.snap_windows_surf, pt.x, pt.y).cloned()
+        });
         self.hovered_window = hit_win.clone().map(|sw| (window_id, sw));
 
         if !self.control_snap_enabled {
@@ -1148,9 +1175,9 @@ impl OverlayApp {
         // The launcher shares the Windows performance counter. Timestamp before
         // formatting or pipe delivery, even when the user later cancels.
         #[cfg(windows)]
-        if let Some(seen) = &mut self.bench_presented
-            && seen.insert(window_id)
-            && seen.len() == self.panes.len()
+        if self.presented.insert(window_id)
+            && self.presented.len() == self.panes.len()
+            && self.bench
         {
             let mut ticks = 0;
             if unsafe {
@@ -2051,8 +2078,11 @@ pub fn run_interactive_capture(
         process_start_to_overlay_ms: None,
         panes: HashMap::new(),
         #[cfg(windows)]
-        bench_presented: (std::env::var("FOLDCAP_BENCH").as_deref() == Ok("1"))
-            .then(std::collections::HashSet::new),
+        presented: std::collections::HashSet::new(),
+        #[cfg(windows)]
+        bench: std::env::var("FOLDCAP_BENCH").as_deref() == Ok("1"),
+        #[cfg(windows)]
+        app_names: HashMap::new(),
         owner: None,
         selection: None,
         hovered_window: None,

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Windows overlay snapping queries each window's frame once and looks up app names on hover after the first frame, caching them by process. Windows 遮罩吸边只查询一次各窗口的 DWM 边界，首帧提交后再按悬停需要读取应用名，并按进程缓存。
+
+- Window snapping falls back to `GetWindowRect` when DWM bounds are unavailable or empty, including on Windows 7 with desktop composition disabled. DWM 边界不可用或为空时，窗口吸边改用 `GetWindowRect`，兼容关闭桌面合成的 Windows 7。
+
 - Redo annotation edits with `Ctrl/Cmd+Shift+Z` or `Ctrl/Cmd+Y`. 新增标注重做快捷键 `Ctrl/Cmd+Shift+Z` 和 `Ctrl/Cmd+Y`。
 
 - Successful `gui --json` captures add `process_start_to_overlay_ms` from OS process creation to the first overlay frame, or `null` when unavailable. `gui --json` 截图成功时新增从系统创建进程到遮罩首帧的耗时，无法测量时返回 `null`。`overlay_ready_ms` 含义不变，协议版本仍为 1。
