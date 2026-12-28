@@ -99,6 +99,11 @@ fn instant_selection(moved: bool, selection: Option<Rect>, snap: Option<Rect>) -
     (if moved { selection } else { snap }).filter(valid_selection)
 }
 
+fn is_redo_shortcut(key: &Key, cmd: bool, shift: bool) -> bool {
+    cmd && matches!(key, Key::Character(ch) if
+        (shift && ch.eq_ignore_ascii_case("z")) || (!shift && ch.eq_ignore_ascii_case("y")))
+}
+
 #[derive(Debug, Clone)]
 struct TextEditState {
     x: f32,
@@ -350,8 +355,10 @@ impl OverlayApp {
         });
         self.selected = match (edit.replaces, new) {
             (Some(idx), Some(new)) => {
-                self.annotations.checkpoint();
-                self.annotations.items[idx] = new;
+                if self.annotations.items[idx] != new {
+                    self.annotations.checkpoint();
+                    self.annotations.items[idx] = new;
+                }
                 Some(idx)
             }
             (Some(idx), None) => {
@@ -483,6 +490,18 @@ impl OverlayApp {
         self.selected = None;
         self.drag = None;
         self.annotations.undo();
+        self.request_redraw_all();
+    }
+
+    fn redo(&mut self) {
+        // 拖动中的草稿在松键时才入栈，不能中途替换标注列表或打断框选。
+        if self.drag.is_some() {
+            return;
+        }
+        self.commit_text_edit();
+        if self.annotations.redo() {
+            self.selected = None;
+        }
         self.request_redraw_all();
     }
 
@@ -1718,6 +1737,11 @@ impl ApplicationHandler for OverlayApp {
                 let cmd = self.modifiers.super_key() || self.modifiers.control_key();
                 let active_cursor_wid = self.cursor_window.unwrap_or(window_id);
 
+                if is_redo_shortcut(&event.logical_key, cmd, self.modifiers.shift_key()) {
+                    self.redo();
+                    return;
+                }
+
                 if self.text_edit.is_some() {
                     match event.logical_key {
                         Key::Named(NamedKey::Escape) => {
@@ -2431,6 +2455,17 @@ fn draw_magnifier(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redo_shortcuts_leave_undo_and_typing_alone() {
+        let z = Key::Character("Z".into());
+        let y = Key::Character("y".into());
+        assert!(is_redo_shortcut(&z, true, true));
+        assert!(is_redo_shortcut(&y, true, false));
+        assert!(!is_redo_shortcut(&z, true, false));
+        assert!(!is_redo_shortcut(&z, false, true));
+        assert!(!is_redo_shortcut(&y, false, false));
+    }
 
     #[test]
     fn instant_click_requires_a_snap_target() {

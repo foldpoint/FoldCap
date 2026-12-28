@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Redo annotation edits with `Ctrl/Cmd+Shift+Z` or `Ctrl/Cmd+Y`. 新增标注重做快捷键 `Ctrl/Cmd+Shift+Z` 和 `Ctrl/Cmd+Y`。
+
 - Successful `gui --json` captures add `process_start_to_overlay_ms` from OS process creation to the first overlay frame, or `null` when unavailable. `gui --json` 截图成功时新增从系统创建进程到遮罩首帧的耗时，无法测量时返回 `null`。`overlay_ready_ms` 含义不变，协议版本仍为 1。
 
 - `foldcap gui --instant` confirms a valid drag or snapped click on release and skips annotation. 新增 `foldcap gui --instant`，框选有效区域或单击吸附目标后松开左键即完成，跳过标注。

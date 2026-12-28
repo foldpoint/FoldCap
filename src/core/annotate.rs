@@ -67,7 +67,7 @@ impl RgbaColor {
 }
 
 /// 坐标全部使用「相对选区左上角、归一化像素」存储，方便预览与最终导出共用同一套矢量。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Annotation {
     Rect {
@@ -350,11 +350,12 @@ fn segment_distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
     (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
 }
 
-/// 标注列表与撤销历史。新增、修改、删除都可撤销。
+/// 标注列表与撤销、重做历史。
 #[derive(Debug, Default, Clone)]
 pub struct AnnotationStack {
     pub items: Vec<Annotation>,
     history: Vec<Vec<Annotation>>,
+    redo: Vec<Vec<Annotation>>,
 }
 
 impl AnnotationStack {
@@ -362,6 +363,7 @@ impl AnnotationStack {
 
     /// 修改现有标注前调用；一次拖动只记一步。
     pub fn checkpoint(&mut self) {
+        self.redo.clear();
         if self.history.len() == Self::MAX_HISTORY {
             self.history.remove(0);
         }
@@ -384,7 +386,14 @@ impl AnnotationStack {
 
     pub fn undo(&mut self) -> bool {
         self.history.pop().is_some_and(|prev| {
-            self.items = prev;
+            self.redo.push(std::mem::replace(&mut self.items, prev));
+            true
+        })
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.redo.pop().is_some_and(|next| {
+            self.history.push(std::mem::replace(&mut self.items, next));
             true
         })
     }
@@ -393,12 +402,13 @@ impl AnnotationStack {
         !self.history.is_empty()
     }
 
-    /// 选区左上角移动后换算坐标，让标注留在原来的画面内容上；历史一并换算，撤销后不会错位。
+    /// 选区左上角移动后换算坐标，让标注在撤销和重做后仍留在原来的画面内容上。
     pub fn translate_all(&mut self, dx: f32, dy: f32) {
         for a in self
             .items
             .iter_mut()
             .chain(self.history.iter_mut().flatten())
+            .chain(self.redo.iter_mut().flatten())
         {
             a.translate(dx, dy);
         }
@@ -407,6 +417,7 @@ impl AnnotationStack {
     pub fn clear(&mut self) {
         self.items.clear();
         self.history.clear();
+        self.redo.clear();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -984,6 +995,38 @@ mod tests {
         assert_eq!(stack.items[0].color(), Some(RgbaColor::RED));
         assert_eq!(stack.items[0].handles()[0], (25.0, 40.0));
         assert!(stack.undo() && stack.is_empty() && !stack.undo());
+
+        stack.translate_all(5.0, -20.0);
+        assert!(stack.redo());
+        assert_eq!(stack.items[0].handles()[0], (30.0, 20.0));
+        assert_eq!(stack.items[0].color(), Some(RgbaColor::RED));
+        assert!(stack.redo());
+        assert_eq!(stack.items[0].handles()[0], (30.0, 20.0));
+        assert_eq!(stack.items[0].color(), Some(RgbaColor::GREEN));
+        assert!(stack.redo() && stack.is_empty() && !stack.redo());
+        assert!(stack.undo());
+        assert_eq!(stack.items[0].handles()[0], (30.0, 20.0));
+    }
+
+    #[test]
+    fn new_edits_and_reset_discard_redo() {
+        let mut stack = AnnotationStack::default();
+        for item in one_of_each() {
+            stack.push(item);
+        }
+        assert!(stack.undo() && stack.undo());
+        stack.checkpoint();
+        stack.items[0].translate(10.0, 0.0);
+        assert!(!stack.redo());
+        assert!(stack.undo());
+        stack.remove(0);
+        assert!(!stack.redo());
+        assert!(stack.undo());
+        stack.push(one_of_each().remove(0));
+        assert!(!stack.redo());
+        assert!(stack.undo());
+        stack.clear();
+        assert!(!stack.undo() && !stack.redo() && stack.is_empty());
     }
 
     #[test]

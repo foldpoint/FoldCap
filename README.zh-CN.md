@@ -115,7 +115,8 @@ foldcap pin --file ./screenshot.png --x=-1200 --y=120
 | **双击文字 / `Delete`** | 重新编辑文字 / 删除选中的标注 |
 | **`P` / `Shift+P`** | 开关 **圆角渐变阴影美化** / 切换 `Ocean · Sunset · Aurora · Slate` 主题 |
 | **`F`** | 确认并将截图原位**悬浮钉图（Pin）**，分离的子进程不阻塞主程序与宿主管道 |
-| **`Z` / `Cmd+Z` / 右键** | 撤销上一步，包括新增、修改、移动和删除标注（无可撤销时右键重选或取消） |
+| **`Z` / `Ctrl/Cmd+Z` / 右键** | 撤销上一步，包括新增、修改、移动和删除标注（无可撤销时右键重选或取消） |
+| **`Ctrl/Cmd+Shift+Z` / `Ctrl/Cmd+Y`** | 重做上一次撤销的标注操作 |
 | **`Enter` / 双击选区** | 确认输出（退出码 `0`） |
 | **`Esc`** | 标注时先返回移动选区，再按一次取消（退出码 `10`） |
 
@@ -339,7 +340,7 @@ cargo run --example pack_icons
 - [x] **`v0.1.0-alpha.1`** · macOS 核心原型闭环（抓屏、交互遮罩、矢量与中文 IME 标注、圆角美化、悬浮钉图）、版本化 Sidecar 协议与退出码、安全加固 MCP Server、Windows 7 `x64`/`i686` 兼容构建线与 CI PE 静态导入审计
 - [x] **`v0.1.0-alpha.3`** · Windows 托盘应用、图标与清单嵌入、命令行代理和 x64 / x86 便携包
 - [ ] **`v0.1.0`** · 拆分 `overlay.rs` 纯状态机与脏区重绘、异步 AX 控件查询、统一跨屏坐标系、Windows 10/11 & Win7 32/64 位实机/VM 交互验收
-- [ ] **`v0.2.0`** · Windows `IUIAutomation` 控件吸边、用户配置文件、重做、Linux X11 实机验收、MCP 接入官方 Rust SDK
+- [ ] **`v0.2.0`** · Windows `IUIAutomation` 控件吸边、用户配置文件、Linux X11 实机验收、MCP 接入官方 Rust SDK
 - [ ] **`v0.3.0`** · Windows 安装包、滚动长截图
 - [ ] **`v0.4.0`** · 可选系统 OCR / 离线 OCR 与轻量化录屏 / GIF 导出
 
