@@ -5,6 +5,8 @@ mod other;
 mod process_time;
 #[cfg(target_os = "windows")]
 mod windows;
+#[cfg(any(windows, test))]
+pub(crate) mod windows_snap;
 
 pub(crate) use process_time::process_age_ms;
 use serde::Serialize;
